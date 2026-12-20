@@ -1,0 +1,66 @@
+# The .deb and Arch packages of a release. The Dockerfile builds them with
+# nFPM, with ARCH, CERTFORGE_VERSION and GLIBC, the newest version of glibc
+# that the binary needs, in the environment.
+
+name: certforge
+arch: ${ARCH}
+platform: linux
+version: ${CERTFORGE_VERSION}
+version_schema: none
+release: 1
+section: admin
+priority: optional
+maintainer: Roman Kivalin <roman@shl.dev>
+description: ACME certificate manager with DANE and systemd integration
+homepage: https://github.com/rkivalin/certforge
+license: MIT
+
+contents:
+  - src: out/certforge
+    dst: /usr/bin/certforge
+    file_info:
+      mode: 0755
+  - src: examples/certforge.service
+    dst: /usr/lib/systemd/system/certforge.service
+    file_info:
+      mode: 0644
+  - src: examples/certforge.timer
+    dst: /usr/lib/systemd/system/certforge.timer
+    file_info:
+      mode: 0644
+  - src: examples/config.toml
+    dst: /etc/certforge/config.toml
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - dst: /etc/certforge/certs
+    type: dir
+    file_info:
+      mode: 0750
+  - dst: /var/lib/certforge
+    type: dir
+    file_info:
+      mode: 0700
+  - src: LICENSE
+    dst: /usr/share/doc/certforge/copyright
+    packager: deb
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/certforge/LICENSE
+    packager: archlinux
+    file_info:
+      mode: 0644
+
+archlinux:
+  packager: Roman Kivalin <roman@shl.dev>
+
+overrides:
+  deb:
+    depends:
+      - libc6 (>= ${GLIBC})
+      - libgcc-s1
+  archlinux:
+    depends:
+      - glibc
+      - libgcc
