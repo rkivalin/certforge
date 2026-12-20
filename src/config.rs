@@ -1031,7 +1031,7 @@ solvers = ["dns"]
         );
 
         // No match
-        assert_eq!(dns.find_zone("other.net"), None);
+        assert_eq!(dns.find_zone("example.net"), None);
 
         // Case insensitive
         assert_eq!(dns.find_zone("Mail.Example.COM"), Some("example.com"));
@@ -1089,7 +1089,7 @@ dns = "main"
 
 [[certificate]]
 name = "bad"
-domains = ["mail.other.net"]
+domains = ["mail.example.net"]
 key_path = "/etc/certforge/keys/bad.key"
 cert_path = "/etc/certforge/certs/bad.pem"
 solver = "dns"
@@ -1104,7 +1104,7 @@ solver = "dns"
     fn zone_and_zones_combined() {
         let dns = DnsClientConfig {
             server: "ns1.example.com".into(),
-            zone: Some("legacy.com".into()),
+            zone: Some("example.net".into()),
             zones: Some(vec!["example.com".into()]),
             tsig_key_credential: None,
             tsig_key_path: Some("/tmp/key".into()),
@@ -1114,8 +1114,8 @@ solver = "dns"
             protocol: DnsProtocol::Tcp,
         };
 
-        assert_eq!(dns.all_zones(), vec!["example.com", "legacy.com"]);
-        assert_eq!(dns.find_zone("host.legacy.com"), Some("legacy.com"));
+        assert_eq!(dns.all_zones(), vec!["example.com", "example.net"]);
+        assert_eq!(dns.find_zone("host.example.net"), Some("example.net"));
         assert_eq!(dns.find_zone("host.example.com"), Some("example.com"));
     }
 
