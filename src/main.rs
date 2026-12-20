@@ -18,6 +18,14 @@ use tracing_subscriber::EnvFilter;
 
 use cli::{AccountAction, Cli, Command};
 
+/// The version of this build: the release version, such as `1.240`, that the
+/// build is given as `CERTFORGE_VERSION`, or the version in `Cargo.toml` for a
+/// build without it.
+const VERSION: &str = match option_env!("CERTFORGE_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => env!("CARGO_PKG_VERSION"),
+};
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
@@ -276,4 +284,16 @@ async fn dane_check(config: &config::Config, name_filter: Option<&str>) -> anyho
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_falls_back_to_the_package_version() {
+        if option_env!("CERTFORGE_VERSION").is_none_or(str::is_empty) {
+            assert_eq!(VERSION, env!("CARGO_PKG_VERSION"));
+        }
+    }
 }

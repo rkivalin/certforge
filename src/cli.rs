@@ -4,6 +4,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(
     name = "certforge",
+    version = crate::VERSION,
     about = "ACME certificate manager with DANE and systemd integration"
 )]
 pub struct Cli {
@@ -86,4 +87,22 @@ pub enum AccountAction {
     Show,
     /// Deactivate the account
     Deactivate,
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::error::ErrorKind;
+
+    use super::*;
+
+    #[test]
+    fn version_flags_print_the_version() {
+        for flag in ["--version", "-V"] {
+            let Err(error) = Cli::try_parse_from(["certforge", flag]) else {
+                panic!("{flag} parsed as a command");
+            };
+            assert_eq!(error.kind(), ErrorKind::DisplayVersion);
+            assert_eq!(error.to_string(), format!("certforge {}\n", crate::VERSION));
+        }
+    }
 }
