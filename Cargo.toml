@@ -2,6 +2,7 @@
 name = "certforge"
 version = "0.11.0"
 edition = "2024"
+publish = false
 
 [profile.release]
 lto = true            # link-time optimization — enables cross-crate dead code elimination
