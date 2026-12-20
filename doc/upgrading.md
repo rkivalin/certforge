@@ -1,0 +1,120 @@
+# Upgrading
+
+## Versions
+
+A version of certforge is `1.N`, where N counts the commits of certforge,
+so each release has a higher number than the one before, though not the
+next one up. The number promises nothing about what changed: what an
+upgrade to a release asks of an operator is in [What each upgrade
+asks](#what-each-upgrade-asks) below, and in the notes of the release, on
+its [GitHub release](https://github.com/rkivalin/certforge/releases) and in
+its signed tag. A release that this page doesn't list asks nothing:
+installing it is the upgrade.
+
+## Upgrading a host
+
+1. Read what the releases since the one that runs ask, below.
+2. Install the new release:
+   - Debian and Ubuntu: `sudo apt install ./certforge_<version>-1_amd64.deb`.
+     An example configuration that changed doesn't replace the one in
+     `/etc/certforge` that was edited: the package manager asks.
+   - Arch Linux: `sudo pacman -U certforge-<version>-1-x86_64.pkg.tar.zst`.
+     The new example configuration goes next to the edited one, as
+     `config.toml.pacnew`.
+   - The binary: replace `/usr/bin/certforge`.
+3. Check the configuration with the new version: `sudo certforge
+   config-check`.
+
+certforge doesn't run between the runs of its timer, so nothing needs a
+restart: the next run is the new version.
+
+## What each upgrade asks
+
+Newest first.
+
+### 1.N, from 0.x
+
+- **The numbering changes.** After 0.10.0 comes `1.N`, and each later
+  release a higher N ([Versions](#versions)). Package managers take `1.N`
+  as newer than every 0.x.
+- **Releases are signed.** `SHA256SUMS.asc` signs the checksums of each
+  release, and its tag is signed with the same key ([Checking a
+  download](install.md#checking-a-download)).
+- **The files of a release have new names.** The archives of the binary
+  are `certforge-<version>-x86_64-linux.tar.gz` and
+  `certforge-<version>-aarch64-linux.tar.gz`, in place of
+  `certforge-amd64.tar.gz` and `certforge-arm64.tar.gz`, and hold the units
+  and the example configuration next to the binary. The packages keep
+  their names, `certforge_<version>-1_amd64.deb` and `_arm64.deb`, and
+  `certforge-<version>-1-x86_64.pkg.tar.zst`, which now has an aarch64
+  sibling, `certforge-<version>-1-aarch64.pkg.tar.zst`. A script that
+  downloads a release by the name of a file needs the new names.
+- **The `.deb` looks after the timer.** An upgrade keeps `certforge.timer`
+  enabled or disabled as it was, restarts it if it is enabled or runs, and
+  lets a renewal that is running finish. A first install leaves the timer
+  disabled, to be enabled once the configuration is filled in
+  ([Turning on the timer](install.md#turning-on-the-timer)), and removing
+  the package stops it.
+- **The `.deb` asks about an edited configuration.** The example
+  configuration changed since 0.10.0, so the package manager asks whether
+  to replace `/etc/certforge/config.toml`: keep the one that is there,
+  which is the default answer.
+- **The packages bring two directories**, `/etc/certforge/certs`, which
+  only root may write to, and `/var/lib/certforge`, which only root may
+  enter. Where they exist, they keep the modes that they have.
+- **The packages name what they depend on**: glibc 2.34 or later and
+  libgcc, which Debian 12, Ubuntu 22.04 and their successors have. The
+  `.deb` no longer depends on the `systemd` package, nor the Arch package
+  on `systemd-libs`.
+- **`certforge --version` prints the version**, which 0.x had no option
+  for.
+- **The source has no `PKGBUILD` and no `debian` folder any more**, and no
+  `CHANGELOG.md`: the notes of a release are in its tag and on its page on
+  GitHub. Where `makepkg -si` or `dpkg-buildpackage` built a package from
+  a checkout, install the package of the release.
+
+### 0.10.0
+
+- The hooks `systemd-reload` and `systemd-restart` leave a unit that isn't
+  active alone. A hook that was there to start a stopped service no longer
+  does.
+- The service no longer has `ProtectSystem=strict`, so it may write to the
+  paths of the configuration wherever they are. A drop-in that added
+  `ReadWritePaths=` for them can go.
+
+### 0.7.0
+
+- certforge sets the mode of each key file to `0600` and of each
+  certificate file to `0644` at every run, unless
+  [`key_mode`](configuration.md#certificatekey_mode) and
+  [`cert_mode`](configuration.md#certificatecert_mode) say otherwise. A
+  key that was made readable to a group by hand, for a service, becomes
+  readable to root alone at the first run of 0.7.0: set `key_mode` and
+  [`key_group`](configuration.md#certificatekey_group) before the upgrade.
+
+### 0.6.0
+
+- The command `init` is gone.
+- `dane-check` queries the DNS server and exits with the status 1 when a
+  record is missing or differs. A script that ran it to print the expected
+  records uses `certforge --dry-run dane-publish` instead.
+- `account show` no longer registers an account when there is none: it
+  fails.
+
+### 0.4.0
+
+The configuration changed its shape, and a configuration of 0.3.0 or
+before has to be written anew, after the [example](../examples/config.toml)
+and [Configuration](configuration.md):
+
+- The DNS servers are named DNS clients,
+  [`[dns.<name>]`](configuration.md#dnsname), each with its zones in
+  `zone` or `zones`, in place of `[dns.defaults]` and `[dns.zones.*]`.
+  certforge no longer finds the zone of a name by itself.
+- Challenges are answered by named solvers,
+  [`[solver.<name>]`](configuration.md#solvername), which certificates
+  name in `solver` or `solvers`, or which
+  [`default_solver`](configuration.md#default_solver) names for all.
+  Without them, no domain has a solver: DNS-01 is no longer implied.
+- A DANE block names its DNS client in
+  [`dns`](configuration.md#certificatedanedns).

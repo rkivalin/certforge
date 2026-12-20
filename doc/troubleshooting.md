@@ -1,0 +1,177 @@
+# Troubleshooting
+
+certforge logs to the journal of its service, and to the terminal when it
+runs from one:
+
+```sh
+journalctl -u certforge
+journalctl -u certforge -p err
+```
+
+A renewal that fails is logged at `error` as `certificate renewal failed`,
+with the name of the certificate and, after `error=`, why. To see each step
+of a renewal, issue the certificate by hand with `--verbose`:
+
+```sh
+sudo certforge --verbose issue --name mail
+```
+
+## The configuration
+
+`config-check`, and every other command, refuses a configuration that it
+can't use, and says why after `Error: config error:`. It logs a warning,
+and goes on, for a DNS client, a solver or a named hook that nothing
+refers to, and ignores a key that it doesn't know
+([Configuration](configuration.md)).
+
+| The error says | What to do |
+| -------------- | ---------- |
+| `failed to read config file …` | The file that `--config` names, `/etc/certforge/config.toml` by default, is missing or can't be read. |
+| `failed to parse config: TOML parse error at line …` | The line that it shows isn't TOML, misses a required setting (``missing field `contact` ``), or has a value that the setting doesn't take (``unknown variant `ecdsa-p521`, expected one of …``). `data did not match any variant of untagged enum OneOrMany` is a [`listen`](configuration.md#solvernamelisten) without its port. |
+| `… not found in [solver.*]`, `… not found in [dns.*]`, `… not found in [[hook]]` | A name that refers to a solver, a DNS client or a named hook that the configuration doesn't define. |
+| `certificate …: no solver configured for domain '…' (set solver, solvers, or default_solver)` | The certificate names no solver, and there is no `default_solver`. A `default_solver` written below `[acme]` belongs to `[acme]` and is ignored: move it above. |
+| `certificate …: domain '…' does not match any zone in dns.… ([…])` | The DNS client of the domain's DNS-01 solver has no zone that `_acme-challenge.` and the domain falls in ([`zones`](configuration.md#dnsnamezones)). |
+| `certificate …: DANE name '…' does not match any zone in dns.… ([…])` | The same for a TLSA name of a DANE block. |
+| `certificate …: DNS-01 solver cannot be used with IP address …` | An address needs HTTP-01 ([Certificates for IP addresses](challenges.md#certificates-for-ip-addresses)). |
+| `certificate …: solvers length (…) must match domains length (…)` | `solvers` needs one entry for each domain. |
+| `certificate …: invalid key_mode '…'`, `… invalid cert_mode '…'` | A mode is an octal number in a string, as `"0640"`. |
+| `acme: either account_key_credential or account_key_path must be set` | The account needs a file. So do a TSIG secret (`dns.…: either tsig_key_credential or tsig_key_path must be set`) and the key of a certificate (`certificate …: either key_credential or key_path must be set`). |
+
+## Issuing a certificate
+
+These are logged as the `error` of `certificate renewal failed`, or
+printed by `issue`.
+
+| The error says | What it means |
+| -------------- | ------------- |
+| `ACME error: order became invalid` | The CA checked a challenge and it failed. certforge doesn't log the reason that the CA gives; the usual ones are below. |
+| `ACME error: order still pending after max retries` | The CA hadn't finished checking the challenges after about a minute. The next run tries again. |
+| `ACME error: no Http01 challenge for *.example.com` | The CA doesn't offer that challenge for that domain: a wildcard needs DNS-01, and an address HTTP-01 ([Challenges](challenges.md)). |
+| `ACME error: API error: … (urn:ietf:params:acme:error:rateLimited)` | A [rate limit](#rate-limits) of the CA. Other kinds of error after `API error:` are the CA's refusals, which its words explain. |
+| `ACME error: HTTP request failure: …` | The CA can't be reached at [`directory_url`](configuration.md#acmedirectory_url). |
+| `key error: RSA key generation not yet supported; use ecdsa-p256 or ecdsa-p384` | An RSA [`key_type`](configuration.md#certificatekey_type) ([Known problems](#known-problems)). |
+| `… to support truncated HMACs with TSIG` | The DNS server refused the TSIG signature: the name, the secret or the algorithm of the key differs from the server's, which BIND logs as `tsig verify failure`. The message speaks of truncated HMACs whatever the cause. |
+| `… update REFUSED by server (check TSIG key name, secret, and update-policy/allow-update in zone config)` | The server took the key, but its policy doesn't let the key change that name and type ([Dynamic updates and their keys](challenges.md#dynamic-updates-and-their-keys)). |
+| `… server is not authoritative for this zone (NOTAUTH)` | The server isn't the primary of the zone that certforge sent the update to: check [`server`](configuration.md#dnsnameserver) and [`zone`](configuration.md#dnsnamezone). |
+| `DNS update failed: failed to resolve DNS server …` | The name of the server doesn't resolve. |
+| `DNS update failed: TCP connection failed: …`, `… request timed out` | The server doesn't answer on TCP at its [`port`](configuration.md#dnsnameport). |
+| `credential … not found at …` | A file of a TSIG secret is missing or can't be read. A missing account or key file is no error: certforge makes a new one. |
+| `systemd-creds failed: systemd-creds decrypt … failed: …` | A credential can't be decrypted: it was encrypted on another host, or under another file name ([Encrypted credentials](production.md#encrypted-credentials)). |
+| `config error: user '…' not found`, `… group '…' not found` | A user or a group of [`key_owner`](configuration.md#certificatekey_owner) and its siblings that the system doesn't have. The certificate and the key are written, but not their TLSA records, and no hook runs: once the name is fixed, publish the records with `dane-publish` and reload the services by hand. |
+| `certificate error: failed to write certificate to …`, `key error: failed to write key to …` | The path can't be written, as under `/home`, which the service can't reach ([The user it runs as](production.md#the-user-it-runs-as)). |
+
+When a challenge fails, look at the challenge:
+
+- **DNS-01**: the TXT record wasn't on the server that the CA asked. The
+  other servers of the zone may need more than
+  [`propagation_delay`](configuration.md#solvernamepropagation_delay); the
+  name may be delegated to another zone than the one that certforge
+  updated; or the chain of DNSSEC to it may be broken.
+- **HTTP-01**: the CA didn't reach certforge's answer on port 80 of every
+  address of the name. A firewall, an `AAAA` record that points at another
+  host, a web server that doesn't serve the [`webroot`](configuration.md#solvernamewebroot),
+  or a solver that couldn't bind its address, which it logs as a warning,
+  `failed to bind address` ([Known problems](#known-problems)).
+
+## Hooks
+
+A hook that fails is logged at `error` as `hook failed`, and the others
+run all the same.
+
+| The error says | What it means |
+| -------------- | ------------- |
+| `hook systemd-reload(…) failed: GetUnit failed: …` | systemd doesn't have the unit loaded: a misspelled name, or a service that isn't installed. |
+| `hook command(…) failed: failed to execute: …` | The program can't be run: give its full path. |
+| `hook command(…) failed: exited with exit status: …` | The program failed, and what it wrote to its standard error follows. |
+
+`skipping reload: unit is not active`, at `info`, is no error: a hook
+leaves a stopped service stopped.
+
+## DANE
+
+`failed to publish DANE TLSA records`, at `error`, follows a renewal whose
+records couldn't be published, with a DNS error from the table above. The
+certificate is renewed and its hooks run all the same, so publish the
+records once the cause is fixed: `sudo certforge dane-publish --name mail`.
+`dane-check` says what the server has ([Checking the
+records](dane.md#checking-the-records)), and `Certificate not found,
+cannot compute expected TLSA records` when the certificate has no file
+yet.
+
+## Rate limits
+
+A CA limits how many certificates and validations an account and a domain
+may have. Let's Encrypt limits, among others, the certificates for the same
+set of names in a week, the certificates for the domains under one
+registered domain, the new orders of an account, and the failed
+validations of a name in an hour
+([Rate limits](https://letsencrypt.org/docs/rate-limits/)). A refused
+request says `rateLimited` and, in its words, when to try again.
+
+- A renewal that keeps failing is tried once a day by the timer, which stays
+  well inside the limits on failed validations.
+- `issue` and `renew --force` order a new certificate each time, whether or
+  not one is due. A few in a row for the same names reach the limit on
+  duplicate certificates, which lasts a week.
+- Try a new configuration against the [staging
+  environment](#the-staging-environment) first.
+
+## The staging environment
+
+Let's Encrypt has a staging environment
+([Staging environment](https://letsencrypt.org/docs/staging-environment/))
+with the same API, much higher limits, and certificates that no client
+trusts. Its directory is
+`https://acme-staging-v02.api.letsencrypt.org/directory`.
+
+- An account belongs to the environment that it was registered at, and
+  its file says which. Give each environment an
+  [`account_key_path`](configuration.md#acmeaccount_key_path) of its own:
+  changing `directory_url` alone keeps using the account, and the
+  environment, of the file.
+- A certificate from staging looks to `renew` like any other, and isn't
+  replaced until it is due. After a move to production,
+  `sudo certforge issue --name mail` replaces it at once, with the same
+  key.
+- Hooks run after a staging certificate too, and the TLSA records of DANE
+  are published for it. With the default `3 1 1` records, those stay valid
+  for the production certificate, which has the same key.
+
+## Known problems
+
+These are defects of the current version. Each entry goes once a release
+fixes it.
+
+- **RSA keys.** `config-check` takes `key_type = "rsa2048"` and
+  `"rsa4096"`, but the renewal fails with `RSA key generation not yet
+  supported`. Use `ecdsa-p256` or `ecdsa-p384`.
+- **TLS-ALPN-01.** A solver of type `tls-alpn-01` stops certforge at the
+  first connection of the CA to it, and couldn't answer for an IP address
+  either. Use HTTP-01 or DNS-01.
+- **A solver that binds no address.** When an HTTP-01 or TLS-ALPN-01
+  solver can bind none of its `listen` addresses, as when a web server
+  holds port 80, it only logs `failed to bind address`, and the order fails
+  later as `order became invalid`. Keep the port free while certforge
+  runs, or use a `webroot`.
+- **Key rotation with pre-publication.** With `rotate_key` and a DANE block
+  with `pre_publish`, adding the record of the new key fails while a TLSA
+  record is published at the name (`RRset already exists (YXRRSET)`), so
+  the certificate isn't renewed. Leave `rotate_key` off on such a
+  certificate.
+- **Dry runs.** `--dry-run` with `renew` or `issue` can still register an
+  ACME account when none loads, and write the state file, which drops a
+  key rotation whose TLSA records have waited their TTL. Use `status` and
+  `config-check` to see what a run would do.
+- **An account or a key that doesn't load.** When the account file or the
+  key of a certificate exists but can't be read, decrypted or parsed,
+  certforge makes a new account or a new key and writes it over the old
+  one, as if it were missing. Keep backups, and look into a
+  `creating new ACME account` or a `generating new key pair` in the log
+  that nothing explains.
+- **Different solvers in one certificate.** When the domains of one
+  certificate use different solvers, a challenge can go to the solver of
+  another domain, and the order fails. Give each certificate domains that
+  one solver can answer for.
+- **DANE usages `ta` and `pkix-ta`.** The record is computed from the
+  certificate that certforge issued, not from that of the authority, which
+  these usages name. Use `ee`.
