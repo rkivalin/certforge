@@ -157,7 +157,8 @@ fn generate_acme_cert(identifier: &str, key_authorization: &str) -> Result<Certi
     ext.set_criticality(true);
     params.custom_extensions = vec![ext];
 
-    let cert = params.self_signed(&key_pair)
+    let cert = params
+        .self_signed(&key_pair)
         .map_err(|e| Error::Certificate(format!("failed to generate ALPN cert: {e}")))?;
 
     let cert_der = rustls_pki_types::CertificateDer::from(cert.der().to_vec());
@@ -179,7 +180,8 @@ impl super::Solver for TlsAlpn01Solver {
             "presenting TLS-ALPN-01 challenge"
         );
 
-        let certified_key = generate_acme_cert(&challenge.identifier, &challenge.key_authorization)?;
+        let certified_key =
+            generate_acme_cert(&challenge.identifier, &challenge.key_authorization)?;
 
         self.certs
             .write()

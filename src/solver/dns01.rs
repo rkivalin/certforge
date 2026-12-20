@@ -16,7 +16,10 @@ pub struct Dns01Solver {
 
 impl Dns01Solver {
     pub fn new(dns_config: DnsClientConfig, propagation_delay: Duration) -> Self {
-        Self { dns_config, propagation_delay }
+        Self {
+            dns_config,
+            propagation_delay,
+        }
     }
 
     /// Strip wildcard prefix for DNS-01 challenge name.
@@ -41,7 +44,10 @@ impl Dns01Solver {
 #[async_trait::async_trait]
 impl super::Solver for Dns01Solver {
     async fn present(&self, challenge: &ChallengeInfo) -> Result<()> {
-        let txt_name = format!("_acme-challenge.{}", Self::base_domain(&challenge.identifier));
+        let txt_name = format!(
+            "_acme-challenge.{}",
+            Self::base_domain(&challenge.identifier)
+        );
         let zone_str = self.resolve_zone(&txt_name)?;
 
         tracing::debug!(
@@ -60,11 +66,16 @@ impl super::Solver for Dns01Solver {
         let zone = Name::from_ascii(&zone_str)
             .map_err(|e| Error::DnsUpdate(format!("invalid zone: {e}")))?;
 
-        updater.add_txt_record(&zone, &name, &challenge.dns_value, 60).await
+        updater
+            .add_txt_record(&zone, &name, &challenge.dns_value, 60)
+            .await
     }
 
     async fn cleanup(&self, challenge: &ChallengeInfo) -> Result<()> {
-        let txt_name = format!("_acme-challenge.{}", Self::base_domain(&challenge.identifier));
+        let txt_name = format!(
+            "_acme-challenge.{}",
+            Self::base_domain(&challenge.identifier)
+        );
         let zone_str = self.resolve_zone(&txt_name)?;
 
         tracing::debug!(
@@ -81,7 +92,9 @@ impl super::Solver for Dns01Solver {
         let zone = Name::from_ascii(&zone_str)
             .map_err(|e| Error::DnsUpdate(format!("invalid zone: {e}")))?;
 
-        updater.delete_txt_record(&zone, &name, &challenge.dns_value).await
+        updater
+            .delete_txt_record(&zone, &name, &challenge.dns_value)
+            .await
     }
 
     fn propagation_delay(&self) -> Option<Duration> {

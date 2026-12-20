@@ -50,11 +50,7 @@ impl TlsaRecord {
 
     /// Compute a TLSA record from a public key's SPKI DER.
     /// Only valid with Selector::Spki.
-    pub fn from_spki(
-        spki_der: &[u8],
-        usage: &DaneUsage,
-        matching: &DaneMatching,
-    ) -> Result<Self> {
+    pub fn from_spki(spki_der: &[u8], usage: &DaneUsage, matching: &DaneMatching) -> Result<Self> {
         let association_data = match matching {
             DaneMatching::Full => spki_der.to_vec(),
             DaneMatching::Sha256 => {
@@ -131,12 +127,8 @@ mod tests {
     #[test]
     fn tlsa_from_spki_sha256() {
         let fake_spki = b"this is a fake spki for testing";
-        let record = TlsaRecord::from_spki(
-            fake_spki,
-            &DaneUsage::Ee,
-            &DaneMatching::Sha256,
-        )
-        .unwrap();
+        let record =
+            TlsaRecord::from_spki(fake_spki, &DaneUsage::Ee, &DaneMatching::Sha256).unwrap();
 
         assert_eq!(record.usage, 3);
         assert_eq!(record.selector, 1);
@@ -147,12 +139,8 @@ mod tests {
     #[test]
     fn tlsa_from_spki_sha512() {
         let fake_spki = b"this is a fake spki for testing";
-        let record = TlsaRecord::from_spki(
-            fake_spki,
-            &DaneUsage::Ee,
-            &DaneMatching::Sha512,
-        )
-        .unwrap();
+        let record =
+            TlsaRecord::from_spki(fake_spki, &DaneUsage::Ee, &DaneMatching::Sha512).unwrap();
 
         assert_eq!(record.association_data.len(), 64); // SHA-512 output
     }
@@ -170,8 +158,8 @@ mod tests {
 
     #[test]
     fn tlsa_from_cert_with_spki_selector() {
-        use crate::keys::CertKeyPair;
         use crate::config::KeyType;
+        use crate::keys::CertKeyPair;
 
         let kp = CertKeyPair::generate(&KeyType::EcdsaP256).unwrap();
         let spki = kp.spki_der().unwrap();
@@ -183,8 +171,7 @@ mod tests {
             &rcgen::PKCS_ECDSA_P256_SHA256,
         )
         .unwrap();
-        let params =
-            rcgen::CertificateParams::new(vec!["test.example.com".to_string()]).unwrap();
+        let params = rcgen::CertificateParams::new(vec!["test.example.com".to_string()]).unwrap();
         let cert = params.self_signed(&rcgen_kp).unwrap();
         let cert_der = cert.der().to_vec();
 
@@ -198,12 +185,8 @@ mod tests {
         .unwrap();
 
         // SPKI-based TLSA from cert should match SPKI-based TLSA from key
-        let record_from_key = TlsaRecord::from_spki(
-            &spki,
-            &DaneUsage::Ee,
-            &DaneMatching::Sha256,
-        )
-        .unwrap();
+        let record_from_key =
+            TlsaRecord::from_spki(&spki, &DaneUsage::Ee, &DaneMatching::Sha256).unwrap();
 
         assert_eq!(record.association_data, record_from_key.association_data);
     }

@@ -13,14 +13,17 @@ use crate::dns::update::DnsUpdater;
 use crate::error::{Error, Result};
 use crate::hooks;
 use crate::keys::CertKeyPair;
+use crate::solver::Solver;
 use crate::solver::dns01::Dns01Solver;
 use crate::solver::http01::{Http01StandaloneSolver, Http01WebrootSolver};
 use crate::solver::tls_alpn01::TlsAlpn01Solver;
-use crate::solver::Solver;
 use crate::state::{PendingRotation, State};
 
 /// Build solver instances from config, deduplicating by solver name.
-fn build_solvers(config: &Config, solver_names: &[&str]) -> Result<HashMap<String, Box<dyn Solver>>> {
+fn build_solvers(
+    config: &Config,
+    solver_names: &[&str],
+) -> Result<HashMap<String, Box<dyn Solver>>> {
     let mut solvers: HashMap<String, Box<dyn Solver>> = HashMap::new();
 
     for &name in solver_names {
@@ -29,7 +32,10 @@ fn build_solvers(config: &Config, solver_names: &[&str]) -> Result<HashMap<Strin
         }
         let solver_config = config.solver_config(name)?;
         let solver: Box<dyn Solver> = match solver_config {
-            SolverConfig::Dns01 { dns, propagation_delay } => {
+            SolverConfig::Dns01 {
+                dns,
+                propagation_delay,
+            } => {
                 let dns_config = config.dns_client(dns)?;
                 Box::new(Dns01Solver::new(
                     dns_config.clone(),
@@ -47,9 +53,7 @@ fn build_solvers(config: &Config, solver_names: &[&str]) -> Result<HashMap<Strin
                     )));
                 }
             }
-            SolverConfig::TlsAlpn01 { listen } => {
-                Box::new(TlsAlpn01Solver::new(listen.to_vec()))
-            }
+            SolverConfig::TlsAlpn01 { listen } => Box::new(TlsAlpn01Solver::new(listen.to_vec())),
         };
         solvers.insert(name.to_string(), solver);
     }
@@ -80,9 +84,10 @@ pub async fn run(
     // Ensure file permissions on existing files before renewal
     for cert_config in &config.certificates {
         if let Some(filter) = name_filter
-            && cert_config.name != filter {
-                continue;
-            }
+            && cert_config.name != filter
+        {
+            continue;
+        }
         if let Err(e) = crate::permissions::ensure_permissions(cert_config, dry_run) {
             tracing::warn!(name = %cert_config.name, error = %e, "failed to set file permissions");
         }
@@ -92,12 +97,21 @@ pub async fn run(
 
     for cert_config in &config.certificates {
         if let Some(filter) = name_filter
-            && cert_config.name != filter {
-                continue;
-            }
+            && cert_config.name != filter
+        {
+            continue;
+        }
 
-        match renew_certificate(config, &acme, cert_config, &mut state, state_dir, force, dry_run)
-            .await
+        match renew_certificate(
+            config,
+            &acme,
+            cert_config,
+            &mut state,
+            state_dir,
+            force,
+            dry_run,
+        )
+        .await
         {
             Ok(renewed) => {
                 if renewed {
@@ -154,15 +168,14 @@ async fn renew_certificate(
     }
 
     // Check if existing certificate needs renewal
-    if !force
-        && let Ok(cert) = CertInfo::load(&cert_config.cert_path) {
-            let days = cert.days_until_expiry();
-            if !cert.expires_within_days(cert_config.renew_before_days) {
-                tracing::info!(name = %cert_config.name, days_remaining = days, "certificate does not need renewal");
-                return Ok(false);
-            }
-            tracing::info!(name = %cert_config.name, days_remaining = days, "certificate expiring soon, renewing");
+    if !force && let Ok(cert) = CertInfo::load(&cert_config.cert_path) {
+        let days = cert.days_until_expiry();
+        if !cert.expires_within_days(cert_config.renew_before_days) {
+            tracing::info!(name = %cert_config.name, days_remaining = days, "certificate does not need renewal");
+            return Ok(false);
         }
+        tracing::info!(name = %cert_config.name, days_remaining = days, "certificate expiring soon, renewing");
+    }
 
     // Resolve solver names for each domain
     let solver_names: Vec<&str> = cert_config
@@ -225,7 +238,9 @@ async fn renew_certificate(
 
     // Create ACME order
     tracing::debug!(name = %cert_config.name, domains = ?cert_config.domains, "creating ACME order");
-    let mut order = acme.create_order(&cert_config.domains, cert_config.profile.as_deref()).await?;
+    let mut order = acme
+        .create_order(&cert_config.domains, cert_config.profile.as_deref())
+        .await?;
 
     // Collect challenges
     let challenges = AcmeClient::collect_challenges(&mut order, &desired_types).await?;
@@ -268,11 +283,17 @@ async fn renew_certificate(
     // Save certificate
     if let Some(parent) = cert_config.cert_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| {
-            Error::Certificate(format!("failed to create directory {}: {e}", parent.display()))
+            Error::Certificate(format!(
+                "failed to create directory {}: {e}",
+                parent.display()
+            ))
         })?;
     }
     std::fs::write(&cert_config.cert_path, &cert_pem).map_err(|e| {
-        Error::Certificate(format!("failed to write certificate to {}: {e}", cert_config.cert_path.display()))
+        Error::Certificate(format!(
+            "failed to write certificate to {}: {e}",
+            cert_config.cert_path.display()
+        ))
     })?;
     tracing::info!(path = %cert_config.cert_path.display(), "saved certificate");
 
@@ -294,7 +315,9 @@ async fn renew_certificate(
                         let signer = tsig::load_tsig_signer(dns_config).await?;
                         let mut updater = DnsUpdater::connect(dns_config, signer).await?;
                         dane::publish_tlsa(&mut updater, dns_config, dane_config, &records).await
-                    }.await {
+                    }
+                    .await
+                    {
                         tracing::error!(name = %cert_config.name, error = %e, "failed to publish DANE TLSA records");
                     }
                 }
@@ -338,7 +361,10 @@ async fn determine_key(
         let key_data = std::fs::read(&pending.pending_key_path)
             .map_err(|e| Error::Key(format!("failed to read pending key: {e}")))?;
         let key = CertKeyPair::from_pem_or_der(&key_data, &cert_config.key_type)?;
-        return Ok(Some(KeyResult { key, needs_save: true }));
+        return Ok(Some(KeyResult {
+            key,
+            needs_save: true,
+        }));
     }
 
     if cert_config.rotate_key {
@@ -361,7 +387,10 @@ async fn determine_key(
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(&pending_key_path, std::fs::Permissions::from_mode(0o600))?;
+                    std::fs::set_permissions(
+                        &pending_key_path,
+                        std::fs::Permissions::from_mode(0o600),
+                    )?;
                 }
 
                 let max_ttl = pre_publish_dane(config, cert_config, &new_key, dry_run).await?;
@@ -381,7 +410,10 @@ async fn determine_key(
             return Ok(None);
         }
 
-        return Ok(Some(KeyResult { key: new_key, needs_save: true }));
+        return Ok(Some(KeyResult {
+            key: new_key,
+            needs_save: true,
+        }));
     }
 
     // Load existing key or generate if first time
@@ -392,11 +424,17 @@ async fn determine_key(
     )
     .await
     {
-        Ok(key) => Ok(Some(KeyResult { key, needs_save: false })),
+        Ok(key) => Ok(Some(KeyResult {
+            key,
+            needs_save: false,
+        })),
         Err(_) => {
             tracing::info!(name = %cert_config.name, "generating new key pair");
             let key = CertKeyPair::generate(&cert_config.key_type)?;
-            Ok(Some(KeyResult { key, needs_save: true }))
+            Ok(Some(KeyResult {
+                key,
+                needs_save: true,
+            }))
         }
     }
 }
@@ -405,18 +443,29 @@ async fn save_key(key: &CertKeyPair, cert_config: &CertificateConfig) -> Result<
     let pem = key.to_pem();
 
     if let Some(cred_path) = &cert_config.key_credential {
-        credentials::encrypt_credential(pem.as_bytes(), cred_path).await.map_err(|e| {
-            Error::Key(format!("failed to save encrypted key to {}: {e}", cred_path.display()))
-        })?;
+        credentials::encrypt_credential(pem.as_bytes(), cred_path)
+            .await
+            .map_err(|e| {
+                Error::Key(format!(
+                    "failed to save encrypted key to {}: {e}",
+                    cred_path.display()
+                ))
+            })?;
         tracing::info!(path = %cred_path.display(), "saved private key (encrypted)");
     } else if let Some(key_path) = &cert_config.key_path {
         if let Some(parent) = key_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| {
-                Error::Key(format!("failed to create directory {}: {e}", parent.display()))
+                Error::Key(format!(
+                    "failed to create directory {}: {e}",
+                    parent.display()
+                ))
             })?;
         }
         std::fs::write(key_path, &pem).map_err(|e| {
-            Error::Key(format!("failed to write key to {}: {e}", key_path.display()))
+            Error::Key(format!(
+                "failed to write key to {}: {e}",
+                key_path.display()
+            ))
         })?;
         tracing::info!(path = %key_path.display(), "saved private key");
     }
@@ -440,7 +489,10 @@ async fn pre_publish_dane(
         max_ttl = max_ttl.max(dane_config.ttl);
 
         if dry_run {
-            tracing::info!("dry-run: would pre-publish TLSA for {:?}", dane_config.names);
+            tracing::info!(
+                "dry-run: would pre-publish TLSA for {:?}",
+                dane_config.names
+            );
             continue;
         }
 

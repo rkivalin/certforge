@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use base64::Engine;
-use hickory_proto::dnssec::tsig::TSigner;
+use hickory_proto::ProtoError;
 use hickory_proto::dnssec::rdata::tsig::TsigAlgorithm;
+use hickory_proto::dnssec::tsig::TSigner;
 use hickory_proto::op::{Message, MessageFinalizer, MessageVerifier};
 use hickory_proto::rr::{Name, Record};
-use hickory_proto::ProtoError;
 
 use crate::config;
 use crate::credentials;
@@ -68,13 +68,18 @@ pub async fn load_tsig_signer(
 /// Strips whitespace/newlines before decoding. If the data looks like
 /// valid base64, decode it; otherwise use as-is (already binary).
 fn decode_tsig_key(raw: &[u8]) -> Result<Vec<u8>> {
-    let trimmed: Vec<u8> = raw.iter().copied().filter(|b| !b.is_ascii_whitespace()).collect();
+    let trimmed: Vec<u8> = raw
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
 
     // Try standard base64 first, then URL-safe
     if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(&trimmed)
-        && !decoded.is_empty() {
-            return Ok(decoded);
-        }
+        && !decoded.is_empty()
+    {
+        return Ok(decoded);
+    }
 
     // If it doesn't decode as base64, assume it's already raw binary
     Ok(raw.to_vec())

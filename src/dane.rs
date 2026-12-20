@@ -8,10 +8,7 @@ use crate::error::{Error, Result};
 use crate::keys::CertKeyPair;
 
 /// Compute all TLSA records needed for a certificate's DANE config.
-pub fn compute_tlsa_records(
-    cert: &CertInfo,
-    dane: &DaneConfig,
-) -> Result<Vec<TlsaRecord>> {
+pub fn compute_tlsa_records(cert: &CertInfo, dane: &DaneConfig) -> Result<Vec<TlsaRecord>> {
     let record = TlsaRecord::from_certificate(
         &cert.leaf_der,
         &cert.spki_der,
@@ -25,10 +22,7 @@ pub fn compute_tlsa_records(
 
 /// Compute TLSA records from a key pair (for pre-publication before cert issuance).
 /// Only valid with SPKI selector.
-pub fn compute_tlsa_from_key(
-    key: &CertKeyPair,
-    dane: &DaneConfig,
-) -> Result<Vec<TlsaRecord>> {
+pub fn compute_tlsa_from_key(key: &CertKeyPair, dane: &DaneConfig) -> Result<Vec<TlsaRecord>> {
     use crate::config::DaneSelector;
 
     if dane.selector != DaneSelector::Spki {

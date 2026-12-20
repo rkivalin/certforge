@@ -2,7 +2,10 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "certforge", about = "ACME certificate manager with DANE and systemd integration")]
+#[command(
+    name = "certforge",
+    about = "ACME certificate manager with DANE and systemd integration"
+)]
 pub struct Cli {
     /// Config file path
     #[arg(short, long, default_value = "/etc/certforge/config.toml")]

@@ -43,9 +43,8 @@ impl AcmeClient {
         )
         .await?;
 
-        let creds: AccountCredentials = serde_json::from_slice(&data).map_err(|e| {
-            Error::Config(format!("invalid account credentials: {e}"))
-        })?;
+        let creds: AccountCredentials = serde_json::from_slice(&data)
+            .map_err(|e| Error::Config(format!("invalid account credentials: {e}")))?;
         let account = Account::builder()
             .map_err(Error::Acme)?
             .from_credentials(creds)
@@ -80,8 +79,7 @@ impl AcmeClient {
             .map_err(|e| Error::Config(format!("failed to serialize credentials: {e}")))?;
 
         if let Some(cred_path) = &config.account_key_credential {
-            credentials::encrypt_credential(&creds_json, cred_path)
-                .await?;
+            credentials::encrypt_credential(&creds_json, cred_path).await?;
             tracing::info!(path = %cred_path.display(), "saved account credentials (encrypted)");
         } else if let Some(file_path) = &config.account_key_path {
             if let Some(parent) = file_path.parent() {
@@ -91,10 +89,7 @@ impl AcmeClient {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(
-                    file_path,
-                    std::fs::Permissions::from_mode(0o600),
-                )?;
+                std::fs::set_permissions(file_path, std::fs::Permissions::from_mode(0o600))?;
             }
             tracing::info!(path = %file_path.display(), "saved account credentials");
         }

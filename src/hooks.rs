@@ -51,12 +51,10 @@ async fn run_hook(hook: &HookConfig, dry_run: bool) -> Result<()> {
 
 /// Reload or restart a systemd unit via D-Bus.
 async fn systemd_unit_action(unit: &str, action: &str) -> Result<()> {
-    let connection = zbus::Connection::system()
-        .await
-        .map_err(|e| Error::Hook {
-            hook: format!("systemd-{action}({unit})"),
-            message: format!("failed to connect to system bus: {e}"),
-        })?;
+    let connection = zbus::Connection::system().await.map_err(|e| Error::Hook {
+        hook: format!("systemd-{action}({unit})"),
+        message: format!("failed to connect to system bus: {e}"),
+    })?;
 
     let proxy: zbus::Proxy<'_> = zbus::proxy::Builder::new(&connection)
         .interface("org.freedesktop.systemd1.Manager")
@@ -95,13 +93,14 @@ async fn systemd_unit_action(unit: &str, action: &str) -> Result<()> {
             message: format!("failed to create unit proxy: {e}"),
         })?;
 
-    let active_state: String = unit_proxy
-        .get_property("ActiveState")
-        .await
-        .map_err(|e| Error::Hook {
-            hook: format!("systemd-{action}({unit})"),
-            message: format!("failed to get ActiveState: {e}"),
-        })?;
+    let active_state: String =
+        unit_proxy
+            .get_property("ActiveState")
+            .await
+            .map_err(|e| Error::Hook {
+                hook: format!("systemd-{action}({unit})"),
+                message: format!("failed to get ActiveState: {e}"),
+            })?;
 
     if active_state != "active" {
         tracing::info!(%unit, %active_state, "skipping {action}: unit is not active");
@@ -114,13 +113,14 @@ async fn systemd_unit_action(unit: &str, action: &str) -> Result<()> {
         _ => unreachable!(),
     };
 
-    let _: zbus::zvariant::OwnedObjectPath = proxy
-        .call(method, &(unit, "replace"))
-        .await
-        .map_err(|e| Error::Hook {
-            hook: format!("systemd-{action}({unit})"),
-            message: format!("{method} failed: {e}"),
-        })?;
+    let _: zbus::zvariant::OwnedObjectPath =
+        proxy
+            .call(method, &(unit, "replace"))
+            .await
+            .map_err(|e| Error::Hook {
+                hook: format!("systemd-{action}({unit})"),
+                message: format!("{method} failed: {e}"),
+            })?;
 
     tracing::info!(%unit, %action, "systemd unit action completed");
     Ok(())

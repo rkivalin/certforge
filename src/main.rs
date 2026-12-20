@@ -121,9 +121,10 @@ async fn main() -> anyhow::Result<()> {
 fn print_status(config: &config::Config, name_filter: Option<&str>) {
     for cert_config in &config.certificates {
         if let Some(filter) = name_filter
-            && cert_config.name != filter {
-                continue;
-            }
+            && cert_config.name != filter
+        {
+            continue;
+        }
 
         println!("Certificate: {}", cert_config.name);
         println!("  Domains: {}", cert_config.domains.join(", "));
@@ -134,7 +135,10 @@ fn print_status(config: &config::Config, name_filter: Option<&str>) {
         match certs::CertInfo::load(&cert_config.cert_path) {
             Ok(info) => {
                 let days = info.days_until_expiry();
-                println!("  Expires: {} ({days} days)", info.not_after.format("%Y-%m-%d %H:%M UTC"));
+                println!(
+                    "  Expires: {} ({days} days)",
+                    info.not_after.format("%Y-%m-%d %H:%M UTC")
+                );
                 if info.expires_within_days(cert_config.renew_before_days) {
                     println!("  Status: NEEDS RENEWAL");
                 } else {
@@ -150,7 +154,10 @@ fn print_status(config: &config::Config, name_filter: Option<&str>) {
         }
 
         for (i, dane) in cert_config.dane.iter().enumerate() {
-            println!("  DANE block {} (dns={}): {}/{}/{}", i, dane.dns, dane.usage, dane.selector, dane.matching);
+            println!(
+                "  DANE block {} (dns={}): {}/{}/{}",
+                i, dane.dns, dane.usage, dane.selector, dane.matching
+            );
             println!("    Names: {}", dane.names.join(", "));
             println!("    TTL: {}, Pre-publish: {}", dane.ttl, dane.pre_publish);
         }
@@ -166,9 +173,10 @@ async fn dane_publish(
 ) -> anyhow::Result<()> {
     for cert_config in &config.certificates {
         if let Some(filter) = name_filter
-            && cert_config.name != filter {
-                continue;
-            }
+            && cert_config.name != filter
+        {
+            continue;
+        }
 
         if cert_config.dane.is_empty() {
             continue;
@@ -198,17 +206,15 @@ async fn dane_publish(
     Ok(())
 }
 
-async fn dane_check(
-    config: &config::Config,
-    name_filter: Option<&str>,
-) -> anyhow::Result<()> {
+async fn dane_check(config: &config::Config, name_filter: Option<&str>) -> anyhow::Result<()> {
     let mut all_ok = true;
 
     for cert_config in &config.certificates {
         if let Some(filter) = name_filter
-            && cert_config.name != filter {
-                continue;
-            }
+            && cert_config.name != filter
+        {
+            continue;
+        }
 
         if cert_config.dane.is_empty() {
             continue;
@@ -271,4 +277,3 @@ async fn dane_check(
 
     Ok(())
 }
-

@@ -76,9 +76,10 @@ impl DnsClientConfig {
             result.extend(zones.iter().map(|s| s.as_str()));
         }
         if let Some(zone) = &self.zone
-            && !result.iter().any(|z| z == &zone.as_str()) {
-                result.push(zone.as_str());
-            }
+            && !result.iter().any(|z| z == &zone.as_str())
+        {
+            result.push(zone.as_str());
+        }
         result
     }
 
@@ -377,13 +378,21 @@ pub struct NamedHookConfig {
 
 /// Parse an octal mode string (e.g., "0640") to a u32.
 pub fn parse_mode(s: &str) -> Result<u32> {
-    u32::from_str_radix(s, 8).map_err(|_| Error::Config(format!("invalid file mode '{s}' (expected octal, e.g. \"0640\")")))
+    u32::from_str_radix(s, 8).map_err(|_| {
+        Error::Config(format!(
+            "invalid file mode '{s}' (expected octal, e.g. \"0640\")"
+        ))
+    })
 }
 
 impl CertificateConfig {
     /// Resolve the solver name for the i-th domain.
     /// Priority: solvers[i] > solver > default_solver.
-    pub fn solver_for_domain<'a>(&'a self, index: usize, default: Option<&'a str>) -> Option<&'a str> {
+    pub fn solver_for_domain<'a>(
+        &'a self,
+        index: usize,
+        default: Option<&'a str>,
+    ) -> Option<&'a str> {
         if let Some(solvers) = &self.solvers {
             solvers.get(index).map(|s| s.as_str())
         } else if let Some(solver) = &self.solver {
@@ -397,7 +406,10 @@ impl CertificateConfig {
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let content = std::fs::read_to_string(path).map_err(|e| {
-            Error::Config(format!("failed to read config file {}: {e}", path.display()))
+            Error::Config(format!(
+                "failed to read config file {}: {e}",
+                path.display()
+            ))
         })?;
         let config: Config = toml::from_str(&content)
             .map_err(|e| Error::Config(format!("failed to parse config: {e}")))?;
@@ -407,18 +419,17 @@ impl Config {
 
     /// Look up a DNS client config by name.
     pub fn dns_client(&self, name: &str) -> Result<&DnsClientConfig> {
-        self.dns.get(name).ok_or_else(|| {
-            Error::Config(format!("dns client '{name}' not found"))
-        })
+        self.dns
+            .get(name)
+            .ok_or_else(|| Error::Config(format!("dns client '{name}' not found")))
     }
 
     /// Look up a solver config by name.
     pub fn solver_config(&self, name: &str) -> Result<&SolverConfig> {
-        self.solver.get(name).ok_or_else(|| {
-            Error::Config(format!("solver '{name}' not found"))
-        })
+        self.solver
+            .get(name)
+            .ok_or_else(|| Error::Config(format!("solver '{name}' not found")))
     }
-
 
     fn validate(&self) -> Result<()> {
         // ACME config
@@ -433,11 +444,12 @@ impl Config {
 
         // Validate default_solver reference
         if let Some(default) = &self.default_solver
-            && !self.solver.contains_key(default) {
-                return Err(Error::Config(format!(
-                    "default_solver '{default}' not found in [solver.*]"
-                )));
-            }
+            && !self.solver.contains_key(default)
+        {
+            return Err(Error::Config(format!(
+                "default_solver '{default}' not found in [solver.*]"
+            )));
+        }
 
         // Validate DNS client configs
         for (name, dns) in &self.dns {
@@ -527,14 +539,20 @@ impl Config {
                 )));
             }
             if let Some(mode) = &cert.key_mode {
-                parse_mode(mode).map_err(|_| Error::Config(format!(
-                    "certificate {}: invalid key_mode '{mode}'", cert.name
-                )))?;
+                parse_mode(mode).map_err(|_| {
+                    Error::Config(format!(
+                        "certificate {}: invalid key_mode '{mode}'",
+                        cert.name
+                    ))
+                })?;
             }
             if let Some(mode) = &cert.cert_mode {
-                parse_mode(mode).map_err(|_| Error::Config(format!(
-                    "certificate {}: invalid cert_mode '{mode}'", cert.name
-                )))?;
+                parse_mode(mode).map_err(|_| {
+                    Error::Config(format!(
+                        "certificate {}: invalid cert_mode '{mode}'",
+                        cert.name
+                    ))
+                })?;
             }
 
             // solver and solvers are mutually exclusive
@@ -547,14 +565,15 @@ impl Config {
 
             // solvers length must match domains
             if let Some(solvers) = &cert.solvers
-                && solvers.len() != cert.domains.len() {
-                    return Err(Error::Config(format!(
-                        "certificate {}: solvers length ({}) must match domains length ({})",
-                        cert.name,
-                        solvers.len(),
-                        cert.domains.len()
-                    )));
-                }
+                && solvers.len() != cert.domains.len()
+            {
+                return Err(Error::Config(format!(
+                    "certificate {}: solvers length ({}) must match domains length ({})",
+                    cert.name,
+                    solvers.len(),
+                    cert.domains.len()
+                )));
+            }
 
             // Validate each domain's solver reference and check DNS-01 not used with IPs
             for (i, domain) in cert.domains.iter().enumerate() {
@@ -573,7 +592,9 @@ impl Config {
                         )));
                     }
                     // DNS-01 cannot be used with IP addresses
-                    if is_ip(domain) && matches!(self.solver.get(name), Some(SolverConfig::Dns01 { .. })) {
+                    if is_ip(domain)
+                        && matches!(self.solver.get(name), Some(SolverConfig::Dns01 { .. }))
+                    {
                         return Err(Error::Config(format!(
                             "certificate {}: DNS-01 solver cannot be used with IP address {domain}",
                             cert.name
@@ -581,17 +602,18 @@ impl Config {
                     }
                     // DNS-01: verify domain matches a zone in the DNS client
                     if let Some(SolverConfig::Dns01 { dns: dns_name, .. }) = self.solver.get(name)
-                        && let Some(dns_config) = self.dns.get(dns_name.as_str()) {
-                            let base = domain.strip_prefix("*.").unwrap_or(domain);
-                            let challenge_name = format!("_acme-challenge.{base}");
-                            if dns_config.find_zone(&challenge_name).is_none() {
-                                return Err(Error::Config(format!(
-                                    "certificate {}: domain '{domain}' does not match any zone in dns.{dns_name} ({:?})",
-                                    cert.name,
-                                    dns_config.all_zones()
-                                )));
-                            }
+                        && let Some(dns_config) = self.dns.get(dns_name.as_str())
+                    {
+                        let base = domain.strip_prefix("*.").unwrap_or(domain);
+                        let challenge_name = format!("_acme-challenge.{base}");
+                        if dns_config.find_zone(&challenge_name).is_none() {
+                            return Err(Error::Config(format!(
+                                "certificate {}: domain '{domain}' does not match any zone in dns.{dns_name} ({:?})",
+                                cert.name,
+                                dns_config.all_zones()
+                            )));
                         }
+                    }
                 }
             }
 
@@ -615,7 +637,9 @@ impl Config {
                         if dns_config.find_zone(tlsa_name).is_none() {
                             return Err(Error::Config(format!(
                                 "certificate {}: DANE name '{tlsa_name}' does not match any zone in dns.{} ({:?})",
-                                cert.name, dane.dns, dns_config.all_zones()
+                                cert.name,
+                                dane.dns,
+                                dns_config.all_zones()
                             )));
                         }
                     }
@@ -646,8 +670,10 @@ impl Config {
 
         // Warn about unused definitions
         let mut referenced_dns: std::collections::HashSet<&str> = std::collections::HashSet::new();
-        let mut referenced_solvers: std::collections::HashSet<&str> = std::collections::HashSet::new();
-        let mut referenced_hooks: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let mut referenced_solvers: std::collections::HashSet<&str> =
+            std::collections::HashSet::new();
+        let mut referenced_hooks: std::collections::HashSet<&str> =
+            std::collections::HashSet::new();
 
         // Solvers reference DNS clients
         for solver in self.solver.values() {
@@ -676,7 +702,9 @@ impl Config {
 
         for name in self.dns.keys() {
             if !referenced_dns.contains(name.as_str()) {
-                tracing::warn!("dns client '{name}' is defined but not referenced by any solver or DANE block");
+                tracing::warn!(
+                    "dns client '{name}' is defined but not referenced by any solver or DANE block"
+                );
             }
         }
         for name in self.solver.keys() {
@@ -686,7 +714,10 @@ impl Config {
         }
         for named_hook in &self.hook {
             if !referenced_hooks.contains(named_hook.name.as_str()) {
-                tracing::warn!("hook '{}' is defined but not referenced by any certificate", named_hook.name);
+                tracing::warn!(
+                    "hook '{}' is defined but not referenced by any certificate",
+                    named_hook.name
+                );
             }
         }
 
@@ -826,7 +857,10 @@ solver = "dns"
         config.validate().unwrap();
         assert_eq!(config.certificates[0].key_type, KeyType::EcdsaP256);
         assert_eq!(config.certificates[0].renew_before_days, 30);
-        assert_eq!(config.certificates[0].solver_for_domain(0, None), Some("dns"));
+        assert_eq!(
+            config.certificates[0].solver_for_domain(0, None),
+            Some("dns")
+        );
     }
 
     #[test]
@@ -921,7 +955,10 @@ solver = "dns"
 
         let config: Config = toml::from_str(toml).unwrap();
         let err = config.validate().unwrap_err();
-        assert!(err.to_string().contains("DNS-01 solver cannot be used with IP address"));
+        assert!(
+            err.to_string()
+                .contains("DNS-01 solver cannot be used with IP address")
+        );
     }
 
     #[test]
@@ -959,7 +996,11 @@ solvers = ["dns"]
         let dns = DnsClientConfig {
             server: "ns1.example.com".into(),
             zone: None,
-            zones: Some(vec!["example.com".into(), "example.org".into(), "sub.example.com".into()]),
+            zones: Some(vec![
+                "example.com".into(),
+                "example.org".into(),
+                "sub.example.com".into(),
+            ]),
             tsig_key_credential: None,
             tsig_key_path: Some("/tmp/key".into()),
             tsig_key_name: "test.".into(),
@@ -974,11 +1015,20 @@ solvers = ["dns"]
         assert_eq!(dns.find_zone("example.com"), Some("example.com"));
 
         // Longest match wins
-        assert_eq!(dns.find_zone("host.sub.example.com"), Some("sub.example.com"));
+        assert_eq!(
+            dns.find_zone("host.sub.example.com"),
+            Some("sub.example.com")
+        );
 
         // DANE-style names
-        assert_eq!(dns.find_zone("_25._tcp.mail.example.com"), Some("example.com"));
-        assert_eq!(dns.find_zone("_443._tcp.host.sub.example.com"), Some("sub.example.com"));
+        assert_eq!(
+            dns.find_zone("_25._tcp.mail.example.com"),
+            Some("example.com")
+        );
+        assert_eq!(
+            dns.find_zone("_443._tcp.host.sub.example.com"),
+            Some("sub.example.com")
+        );
 
         // No match
         assert_eq!(dns.find_zone("other.net"), None);

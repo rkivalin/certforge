@@ -109,10 +109,7 @@ impl CertKeyPair {
                 .map_err(|e| Error::Key(format!("failed to parse key for SPKI: {e}")))?;
                 // ring's public_key() returns the raw public key bytes.
                 // We need to wrap it in SPKI ASN.1 structure.
-                Ok(wrap_ec_spki(
-                    kp.public_key().as_ref(),
-                    EC_P256_OID,
-                ))
+                Ok(wrap_ec_spki(kp.public_key().as_ref(), EC_P256_OID))
             }
             KeyType::EcdsaP384 => {
                 let kp = EcdsaKeyPair::from_pkcs8(
@@ -121,10 +118,7 @@ impl CertKeyPair {
                     &SystemRandom::new(),
                 )
                 .map_err(|e| Error::Key(format!("failed to parse key for SPKI: {e}")))?;
-                Ok(wrap_ec_spki(
-                    kp.public_key().as_ref(),
-                    EC_P384_OID,
-                ))
+                Ok(wrap_ec_spki(kp.public_key().as_ref(), EC_P384_OID))
             }
             KeyType::Rsa2048 | KeyType::Rsa4096 => {
                 Err(Error::Key("RSA SPKI extraction not yet supported".into()))

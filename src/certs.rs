@@ -30,7 +30,9 @@ impl CertInfo {
             .map_err(|e| Error::Certificate(format!("failed to parse PEM: {e}")))?;
 
         if pem_blocks.is_empty() {
-            return Err(Error::Certificate("no certificates found in PEM data".into()));
+            return Err(Error::Certificate(
+                "no certificates found in PEM data".into(),
+            ));
         }
 
         let leaf_der = pem_blocks[0].contents().to_vec();

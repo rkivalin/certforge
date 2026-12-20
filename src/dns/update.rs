@@ -3,9 +3,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hickory_client::client::{Client, ClientHandle};
-use hickory_proto::op::{Message, MessageType, OpCode, MessageFinalizer, Query, ResponseCode, UpdateMessage};
-use hickory_proto::rr::rdata::{TLSA, TXT};
+use hickory_proto::op::{
+    Message, MessageFinalizer, MessageType, OpCode, Query, ResponseCode, UpdateMessage,
+};
 use hickory_proto::rr::rdata::tlsa::{CertUsage, Matching, Selector};
+use hickory_proto::rr::rdata::{TLSA, TXT};
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
 use hickory_proto::tcp::TcpClientStream;
 use hickory_proto::xfer::{DnsHandle, DnsResponse};
@@ -14,7 +16,7 @@ use tokio::task::JoinHandle;
 use hickory_client::{ClientError, ClientErrorKind};
 use hickory_proto::ProtoErrorKind;
 
-use crate::config::{DnsProtocol, DnsClientConfig};
+use crate::config::{DnsClientConfig, DnsProtocol};
 use crate::dns::tlsa::TlsaRecord;
 use crate::error::{Error, Result};
 
@@ -85,7 +87,9 @@ impl DnsUpdater {
             .to_socket_addrs()
             .map_err(|e| Error::DnsUpdate(format!("failed to resolve DNS server {addr_str}: {e}")))?
             .next()
-            .ok_or_else(|| Error::DnsUpdate(format!("DNS server {addr_str} resolved to no addresses")))?;
+            .ok_or_else(|| {
+                Error::DnsUpdate(format!("DNS server {addr_str} resolved to no addresses"))
+            })?;
 
         tracing::debug!(%addr, server = %config.server, "resolved DNS server address");
         let timeout = Duration::from_secs(10);
@@ -93,7 +97,9 @@ impl DnsUpdater {
         match config.protocol {
             DnsProtocol::Tcp => Self::connect_tcp(addr, signer, timeout).await,
             DnsProtocol::Udp => {
-                tracing::warn!("UDP requested but using TCP for DNS updates (RFC 2136 recommendation)");
+                tracing::warn!(
+                    "UDP requested but using TCP for DNS updates (RFC 2136 recommendation)"
+                );
                 Self::connect_tcp(addr, signer, timeout).await
             }
         }
@@ -105,17 +111,15 @@ impl DnsUpdater {
         timeout: Duration,
     ) -> Result<Self> {
         let (stream, sender) = TcpClientStream::new::<hickory_proto::runtime::TokioRuntimeProvider>(
-            addr, None, Some(timeout), Default::default(),
+            addr,
+            None,
+            Some(timeout),
+            Default::default(),
         );
 
-        let (client, bg) = Client::with_timeout(
-            stream,
-            sender,
-            timeout,
-            Some(signer),
-        )
-        .await
-        .map_err(|e| dns_proto_err("TCP connection failed", e))?;
+        let (client, bg) = Client::with_timeout(stream, sender, timeout, Some(signer))
+            .await
+            .map_err(|e| dns_proto_err("TCP connection failed", e))?;
 
         let bg_handle = tokio::spawn(async move {
             let _ = bg.await;
@@ -153,12 +157,7 @@ impl DnsUpdater {
     }
 
     /// Delete a specific TXT record (cleanup after ACME challenge).
-    pub async fn delete_txt_record(
-        &mut self,
-        zone: &Name,
-        name: &Name,
-        value: &str,
-    ) -> Result<()> {
+    pub async fn delete_txt_record(&mut self, zone: &Name, name: &Name, value: &str) -> Result<()> {
         let txt = TXT::new(vec![value.to_string()]);
         let record = Record::from_rdata(name.clone(), 0, RData::TXT(txt));
 
@@ -228,8 +227,8 @@ impl DnsUpdater {
             message.add_update(Record::from_rdata(name.clone(), ttl, rdata));
         }
 
-        use std::pin::Pin;
         use futures_core::Stream;
+        use std::pin::Pin;
         let mut stream = self.client.send(message);
         let response = std::future::poll_fn(|cx| Pin::new(&mut stream).poll_next(cx))
             .await
@@ -245,7 +244,11 @@ impl DnsUpdater {
     pub async fn query_tlsa(&mut self, name: &Name) -> Result<Vec<TlsaRecord>> {
         let response = self
             .client
-            .query(name.clone(), hickory_proto::rr::DNSClass::IN, RecordType::TLSA)
+            .query(
+                name.clone(),
+                hickory_proto::rr::DNSClass::IN,
+                RecordType::TLSA,
+            )
             .await
             .map_err(|e| dns_err("TLSA query failed", e))?;
 
@@ -263,7 +266,6 @@ impl DnsUpdater {
 
         Ok(records)
     }
-
 }
 
 /// Convert our TlsaRecord to hickory RData.

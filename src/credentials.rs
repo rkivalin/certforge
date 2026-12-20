@@ -80,4 +80,3 @@ pub async fn encrypt_credential(data: &[u8], path: &Path) -> Result<()> {
 
     Ok(())
 }
-

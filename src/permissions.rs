@@ -108,8 +108,8 @@ pub fn ensure_permissions(cert_config: &CertificateConfig, dry_run: bool) -> Res
 #[cfg(unix)]
 fn resolve_uid(name: &str) -> Result<u32> {
     use std::ffi::CString;
-    let c_name = CString::new(name)
-        .map_err(|_| Error::Config(format!("invalid user name '{name}'")))?;
+    let c_name =
+        CString::new(name).map_err(|_| Error::Config(format!("invalid user name '{name}'")))?;
     let pw = unsafe { libc::getpwnam(c_name.as_ptr()) };
     if pw.is_null() {
         return Err(Error::Config(format!("user '{name}' not found")));
@@ -120,8 +120,8 @@ fn resolve_uid(name: &str) -> Result<u32> {
 #[cfg(unix)]
 fn resolve_gid(name: &str) -> Result<u32> {
     use std::ffi::CString;
-    let c_name = CString::new(name)
-        .map_err(|_| Error::Config(format!("invalid group name '{name}'")))?;
+    let c_name =
+        CString::new(name).map_err(|_| Error::Config(format!("invalid group name '{name}'")))?;
     let gr = unsafe { libc::getgrnam(c_name.as_ptr()) };
     if gr.is_null() {
         return Err(Error::Config(format!("group '{name}' not found")));
@@ -134,8 +134,12 @@ fn chown(path: &Path, uid: Option<u32>, gid: Option<u32>) -> Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
 
-    let c_path = CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid path")))?;
+    let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+        Error::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid path",
+        ))
+    })?;
 
     let uid = uid.map(|u| u as libc::uid_t).unwrap_or(u32::MAX);
     let gid = gid.map(|g| g as libc::gid_t).unwrap_or(u32::MAX);
