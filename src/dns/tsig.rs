@@ -74,7 +74,6 @@ fn decode_tsig_key(raw: &[u8]) -> Result<Vec<u8>> {
         .filter(|b| !b.is_ascii_whitespace())
         .collect();
 
-    // Try standard base64 first, then URL-safe
     if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(&trimmed)
         && !decoded.is_empty()
     {

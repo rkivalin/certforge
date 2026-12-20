@@ -17,7 +17,7 @@ pub struct State {
 /// State for a pending key rotation with DANE pre-publication.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct PendingRotation {
-    /// Path to the encrypted pending key
+    /// Path to the pending key
     pub pending_key_path: PathBuf,
     /// When the new TLSA was published
     pub published_at: DateTime<Utc>,

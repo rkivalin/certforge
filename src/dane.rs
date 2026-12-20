@@ -37,8 +37,6 @@ pub fn compute_tlsa_from_key(key: &CertKeyPair, dane: &DaneConfig) -> Result<Vec
     Ok(vec![record; dane.names.len()])
 }
 
-/// Publish TLSA records for a certificate via DNS updates.
-/// Zone is taken from the DnsClientConfig.
 fn resolve_zone_for_name<'a>(dns_config: &'a DnsClientConfig, name: &str) -> Result<&'a str> {
     dns_config.find_zone(name).ok_or_else(|| {
         Error::DnsUpdate(format!(
@@ -48,6 +46,8 @@ fn resolve_zone_for_name<'a>(dns_config: &'a DnsClientConfig, name: &str) -> Res
     })
 }
 
+/// Publish TLSA records for a certificate via DNS updates.
+/// Zone is taken from the DnsClientConfig.
 pub async fn publish_tlsa(
     updater: &mut DnsUpdater,
     dns_config: &DnsClientConfig,
