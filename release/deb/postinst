@@ -1,0 +1,26 @@
+#!/bin/sh
+# certforge.timer starts certforge.service, a renewal, every night. A first
+# install leaves the timer disabled and stopped, since the configuration
+# needs filling in first. An upgrade keeps the timer enabled or disabled as
+# it was and restarts it if it is enabled or running, and never starts or
+# stops the service, so a renewal in progress runs to its end. The same
+# steps as dh_installsystemd --no-enable for the timer, and --no-enable
+# --no-start --no-stop-on-upgrade for the service, which has no [Install]
+# section and so needs none.
+set -e
+
+if [ "$1" = configure ] || [ "$1" = abort-upgrade ] || [ "$1" = abort-deconfigure ] || [ "$1" = abort-remove ]; then
+  if deb-systemd-helper debian-installed certforge.timer; then
+    if deb-systemd-helper --quiet was-enabled certforge.timer; then
+      deb-systemd-helper enable certforge.timer >/dev/null || true
+    fi
+  fi
+  deb-systemd-helper update-state certforge.timer >/dev/null || true
+
+  if [ -d /run/systemd/system ]; then
+    systemctl --system daemon-reload >/dev/null || true
+    if [ -n "$2" ]; then
+      deb-systemd-invoke restart certforge.timer >/dev/null || true
+    fi
+  fi
+fi

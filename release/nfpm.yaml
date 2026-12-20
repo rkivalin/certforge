@@ -60,6 +60,11 @@ overrides:
     depends:
       - libc6 (>= ${GLIBC})
       - libgcc-s1
+      - init-system-helpers (>= 1.54~)
+    scripts:
+      postinstall: release/deb/postinst
+      preremove: release/deb/prerm
+      postremove: release/deb/postrm
   archlinux:
     depends:
       - glibc
