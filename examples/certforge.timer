@@ -1,5 +1,5 @@
 [Unit]
-Description=Certforge daily certificate check
+Description=certforge daily certificate check
 
 [Timer]
 OnCalendar=*-*-* 02:30:00

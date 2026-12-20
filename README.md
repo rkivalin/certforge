@@ -2,7 +2,7 @@
 
 ACME certificate manager with DANE and systemd integration.
 
-Certforge automates TLS certificate issuance and renewal using the ACME protocol (RFC 8555). It supports DNS-01 challenges via RFC 2136, HTTP-01 and TLS-ALPN-01 challenges for IP address certificates, publishes DANE TLSA records, and integrates tightly with systemd for secret storage, service management, and scheduled operation.
+certforge automates TLS certificate issuance and renewal using the ACME protocol (RFC 8555). It supports DNS-01 challenges via RFC 2136, HTTP-01 and TLS-ALPN-01 challenges for IP address certificates, publishes DANE TLSA records, and integrates tightly with systemd for secret storage, service management, and scheduled operation.
 
 ## Features
 
@@ -225,7 +225,7 @@ Some ACME providers require a specific profile for certain certificate types. Se
 
 Every secret (ACME account key, TSIG keys, TLS private keys) supports two modes:
 
-- **`*_credential`** -- full path to a `systemd-creds` encrypted file. Certforge decrypts at runtime via `systemd-creds decrypt`. Services access the same file via `LoadCredentialEncrypted=` in their unit files.
+- **`*_credential`** -- full path to a `systemd-creds` encrypted file. certforge decrypts at runtime via `systemd-creds decrypt`. Services access the same file via `LoadCredentialEncrypted=` in their unit files.
 - **`*_path`** -- plain file on disk. Simpler setup, suitable for development or environments without TPM2.
 
 ### DANE
