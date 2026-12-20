@@ -3,13 +3,14 @@
 ## Versions
 
 A version of certforge is `1.N`, where N counts the commits of certforge,
-so each release has a higher number than the one before, though not the
-next one up. The number promises nothing about what changed: what an
-upgrade to a release asks of an operator is in [What each upgrade
-asks](#what-each-upgrade-asks) below, and in the notes of the release, on
-its [GitHub release](https://github.com/rkivalin/certforge/releases) and in
-its signed tag. A release that this page doesn't list asks nothing:
-installing it is the upgrade.
+so versions only go up, though not one by one. The first number goes up
+only when a host can't upgrade without changing its setup, such as a
+setting that is renamed. What an upgrade to a release asks of an operator
+is in [What each upgrade asks](#what-each-upgrade-asks) below, and in the
+notes of the release, on its [GitHub
+release](https://github.com/rkivalin/certforge/releases) and in its signed
+tag. A release that this page doesn't list asks nothing: installing it is
+the upgrade.
 
 ## Upgrading a host
 
