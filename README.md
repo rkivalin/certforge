@@ -132,6 +132,14 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
+[AGENTS.md](AGENTS.md) describes the layout of the code, the tests, and
+how to try certforge out against a local CA and DNS server.
+
+## Security
+
+Report a vulnerability in private, as [SECURITY.md](SECURITY.md) says. Only
+the newest release gets fixes.
+
 ## License
 
 MIT

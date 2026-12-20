@@ -1,0 +1,425 @@
+# AGENTS.md
+
+## Project
+
+certforge is an ACME client for a Linux server that runs systemd. It
+obtains certificates from a certificate authority, Let's Encrypt unless
+the configuration names another, and renews them. It answers DNS-01 with
+dynamic updates of the DNS signed with TSIG and HTTP-01 from a server of
+its own or a web server's directory, publishes the TLSA records of DANE
+through the same updates, can keep keys and secrets as systemd
+credentials, and reloads the services that use a certificate. It runs as
+root, and only for a moment: `certforge.timer` starts `certforge.service`,
+which is `certforge renew`, once a day, and it renews what is due and
+exits. One TOML file, `/etc/certforge/config.toml`, says what to do, and
+`/var/lib/certforge` holds the state between runs.
+
+It is a single Rust binary (tokio, instant-acme, hickory-dns, rcgen and
+ring, zbus). There is no design document: `doc/` is the documentation for
+operators, and a change that they see, such as a setting, a command, a
+file that a run writes or a message that the docs quote, changes it in the
+same commit. `doc/troubleshooting.md` ends with "Known problems", the
+defects of the current version, which the README and other pages point to
+where a setting has one (`grep -rn known-problems README.md doc/`). A
+commit that fixes a listed problem removes its entry, and the pointers to
+it, in the same commit.
+
+## Layout
+
+- `src/main.rs` is the command line: it parses the arguments of `cli.rs`,
+  sets up logging, loads the configuration and runs a command. `status`,
+  `config-check`, `dane-publish`, `dane-check` and `account` are there,
+  and `renew` and `issue`, which is a forced renewal of one certificate,
+  are in `renew.rs`. There is no library crate and no `tests/`: the tests
+  are unit tests in the modules.
+- `config.rs` reads the configuration and checks it, as every command
+  does when it loads it: what refers to what, that each DNS-01 name and
+  TLSA name falls in a zone of its DNS client, that no IP address has a
+  DNS-01 solver. A key that it doesn't know is ignored.
+- `renew.rs` is a run of `renew` or `issue`. For each certificate, it
+  decides whether it is due (`certs.rs`) and which key it gets (the one
+  on disk, a new one, or a rotated one, whose TLSA records `pre_publish`
+  publishes a run ahead), places the order through `acme.rs`, which wraps
+  instant-acme and keeps the account, answers the challenges with the
+  solvers of `solver/`, and then writes the certificate and the key, sets
+  their modes and owners (`permissions.rs`), publishes the TLSA records
+  (`dane.rs`) and runs the hooks (`hooks.rs`). `state.rs` keeps a key
+  rotation that waits for the TTL of the old records, in `state.json` in
+  the state directory.
+- `solver/` has a file for each challenge: `dns01.rs` adds and removes the
+  TXT record, `http01.rs` serves the token from a server of its own or
+  writes it under a webroot, and `tls_alpn01.rs` answers on TLS.
+- `dns/update.rs` sends dynamic updates and queries over TCP,
+  `dns/tsig.rs` signs them all, queries included, with the TSIG key of a
+  DNS client, and `dns/tlsa.rs` computes and formats a TLSA record.
+- `keys.rs` generates and reads the keys of certificates, ECDSA only.
+  `credentials.rs` reads a secret from its file, or with
+  `systemd-creds decrypt` from an encrypted credential, and encrypts one.
+  `hooks.rs` reloads or restarts a unit through systemd's D-Bus API, if
+  the unit is active, or runs a command. `error.rs` has the kinds of
+  error, with the words that start their messages.
+- `examples/` holds what a package installs beside the binary: the units,
+  `certforge.service` and `certforge.timer`, and the configuration,
+  `config.toml`, with most settings in comments. No test loads it.
+- `Dockerfile` builds a release for amd64 and arm64: the binary,
+  cross-compiled on the build machine, its archives, and the `.deb` and
+  Arch packages that `release/nfpm.yaml` describes, with the maintainer
+  scripts of the `.deb` in `release/deb/`. It runs the tests again in the
+  release build, on the build machine's platform only. `release/publish.sh`
+  builds a release with it and publishes it, with the platforms that
+  `release/publish.conf` names.
+- `.github/workflows/ci.yml` runs the checks and the tests in the job
+  `check`, and builds the release in the job `package`, as "Releases"
+  says. certforge has no steps of its own between the lines
+  `# BEGIN own steps` and `# END own steps`, and no jobs after `package`.
+- `doc/` holds the documentation for operators, which `doc/README.md`
+  lists: installing, configuration, challenges, DANE, running in
+  production, troubleshooting and upgrading. `doc/configuration.md` has a
+  heading for each setting, such as `` ### `certificate.key_type` ``,
+  that the other pages link to. It is plain Markdown with relative links,
+  so that it reads on GitHub and on a web site alike. The site shows it as
+  of the latest release and writes that release's version in place of
+  `<version>`: a command or a file name that needs a version of certforge
+  writes `<version>`, never the number of a release, and in code only, as
+  GitHub takes it for an HTML tag in prose and hides it. What only a
+  reader on GitHub needs, such as where to find the version to put in its
+  place, goes between the lines `<!-- github -->` and `<!-- /github -->`,
+  which the site leaves out.
+
+## Build and test
+
+```sh
+cargo build
+cargo test
+cargo run -- -c examples/config.toml config-check
+```
+
+- `cargo test` needs Rust and nothing else: no network, no root and no
+  systemd. It covers reading and checking the configuration (`config.rs`,
+  with configurations written in the tests), TLSA records (`dns/tlsa.rs`),
+  keys (`keys.rs`), reading a certificate (`certs.rs`) and `--version`.
+  No test reaches an ACME server or a DNS server, or runs a renewal, a
+  solver, a hook, `systemd-creds` or a change of a file's mode: a change to
+  those is tried against the CA and the DNS server below.
+- `config-check`, `status` and `--dry-run dane-publish` read files and do
+  nothing else, so they run anywhere, with `-c` and `--state-dir` pointing
+  at files of your own. `renew`, `issue` and `account` reach the CA, even
+  with `--dry-run`, and `dane-check` and `dane-publish` without it the DNS
+  server. Run those only as below, in a network namespace that has nothing
+  but loopback, with a configuration whose `directory_url` is the local
+  CA: a configuration without one uses Let's Encrypt's production. Never
+  run them against Let's Encrypt, its staging environment included, or a
+  real DNS server.
+
+### Trying it locally
+
+Pebble, the ACME test server of Let's Encrypt, and BIND run in containers
+that share one network namespace with loopback alone, and certforge runs
+in it too. Pebble asks BIND, which takes certforge's updates, for the
+records of the challenges and for the addresses of names, so DNS-01, DANE
+and HTTP-01 all work, the last for names whose address is `127.0.0.1`.
+From the root of the checkout:
+
+```sh
+cargo build
+try=$(mktemp -d)
+head -c 32 /dev/urandom | base64 >"$try/tsig.key"
+cat >"$try/named.conf" <<EOF
+options {
+  directory "/var/cache/bind";
+  listen-on { 127.0.0.1; };
+  listen-on-v6 { none; };
+  recursion no;
+  dnssec-validation no;
+};
+key "certforge." { algorithm hmac-sha256; secret "$(cat "$try/tsig.key")"; };
+zone "example.com" {
+  type primary;
+  file "/etc/bind/example.com.zone";
+  journal "/var/cache/bind/example.com.jnl";
+  update-policy { grant certforge. zonesub TXT TLSA; };
+};
+EOF
+printf '%s\n' '$TTL 300' '@ SOA ns1 hostmaster 1 3600 600 86400 300' \
+  '@ NS ns1' 'ns1 A 127.0.0.1' 'www A 127.0.0.1' >"$try/example.com.zone"
+cat >"$try/config.toml" <<'EOF'
+[acme]
+directory_url = "https://localhost:14000/dir"
+account_key_path = "/try/account.json"
+contact = ["mailto:admin@example.com"]
+
+[dns.local]
+server = "127.0.0.1"
+zone = "example.com"
+tsig_key_path = "/try/tsig.key"
+tsig_key_name = "certforge."
+
+[solver.dns]
+type = "dns-01"
+dns = "local"
+propagation_delay = 0
+
+[solver.http]
+type = "http-01"
+listen = "127.0.0.1:5002"
+
+[[certificate]]
+name = "mail"
+domains = ["mail.example.com"]
+solver = "dns"
+profile = "default"
+key_path = "/try/mail.key"
+cert_path = "/try/mail.pem"
+
+  [[certificate.dane]]
+  dns = "local"
+  names = ["_25._tcp.mail.example.com"]
+
+[[certificate]]
+name = "www"
+domains = ["www.example.com"]
+solver = "http"
+profile = "shortlived"
+key_path = "/try/www.key"
+cert_path = "/try/www.pem"
+EOF
+docker run -d --rm --name certforge-ca --network none \
+  -e PEBBLE_VA_NOSLEEP=1 -e PEBBLE_AUTHZREUSE=0 \
+  ghcr.io/letsencrypt/pebble -dnsserver 127.0.0.1:53
+docker cp certforge-ca:/test/certs/pebble.minica.pem "$try/"
+docker run -d --rm --name certforge-dns --network container:certforge-ca \
+  -v "$try/named.conf:/etc/bind/named.conf:ro" \
+  -v "$try/example.com.zone:/etc/bind/example.com.zone:ro" \
+  internetsystemsconsortium/bind9:9.20
+cf() {
+  docker run --rm --network container:certforge-ca --user "$(id -u):$(id -g)" \
+    -e SSL_CERT_FILE=/try/pebble.minica.pem \
+    -v "$PWD/target/debug:/opt/certforge:ro" -v "$try:/try" debian:trixie-slim \
+    /opt/certforge/certforge -c /try/config.toml --state-dir /try/state "$@"
+}
+cf issue --name mail   # DNS-01, then the TLSA record
+cf dane-check
+cf issue --name www    # HTTP-01, from certforge's own server
+cf status
+cf renew               # renews www, which is due, and not mail
+docker rm -fv certforge-dns certforge-ca
+rm -rf "$try"
+```
+
+- `cf` runs the binary of `cargo build` in the namespace, as the user
+  that runs `docker`, so that what it writes in `$try` can be removed.
+  `debian:trixie-slim` has glibc 2.41, so a build that needs a newer one
+  runs in an image of the build machine's distribution instead. This says
+  which version it needs:
+
+  ```sh
+  readelf -V target/debug/certforge | grep -o 'GLIBC_[0-9.]*' |
+    sort -uV | tail -n 1
+  ```
+
+- certforge trusts the authorities that the system does, unless
+  `SSL_CERT_FILE` names a file of them, as `cf` does with the root that
+  signs Pebble's HTTPS at `https://localhost:14000/dir`.
+- `PEBBLE_VA_NOSLEEP=1` saves a random wait before each validation, and
+  `PEBBLE_AUTHZREUSE=0` has nearly every order validate its challenges
+  again, where Pebble would otherwise reuse a valid authorization for half
+  of them. certforge readies the challenge of a valid authorization all
+  the same, which Pebble refuses: such an order fails with
+  `Cannot update challenge with status valid`, and the next one passes.
+  For an order that names no profile, Pebble picks one of its two at
+  random, `default`, of 90 days, or `shortlived`, of 6, so the
+  configuration names one: `renew` finds a certificate due within 30
+  days, `renew_before_days` by default.
+- Pebble checks HTTP-01 on port 5002, not 80, so the solver listens
+  there. `docker logs certforge-ca` shows the validations, and
+  `docker exec certforge-dns dig @127.0.0.1 _25._tcp.mail.example.com TLSA`
+  what the zone has. Pebble keeps its accounts in memory, and BIND its
+  changes in volumes of its own, which `docker rm -fv` removes with it:
+  start again from a new directory.
+- Encrypted credentials, which need `systemd-creds` with the key of a
+  host, the hooks `systemd-reload` and `systemd-restart`, which need the
+  system bus, and the owners of files, which need root, don't work in the
+  namespace, and neither does TLS-ALPN-01, a known problem. A `command`
+  hook and a `webroot`, served by a web server in the namespace, do.
+
+<!-- BEGIN shared -->
+## Shared files
+
+The tools that are built and released this way share some files as
+identical copies: `rustfmt.toml`, `src/reference.rs` in a tool that writes
+a reference, `release/publish.sh`, the jobs `check` and `package` of
+`.github/workflows/ci.yml` with all that comes before them, and the shared
+text of this file. shelter's repository,
+https://github.com/rkivalin/shelter, holds the canonical copy of each: a
+change to one is made there first and copied to the others unchanged, and
+the copies are compared before a release. What is a tool's own goes where
+each file leaves room for it: the code that gives `src/reference.rs` what
+the tool has, `release/publish.conf`, the steps between the lines
+`# BEGIN own steps` and `# END own steps` of `ci.yml` and its jobs after
+`package`, and this file outside its shared text.
+
+The shared text of this file is in parts, each from a line
+`<!-- BEGIN shared -->` to the next line `<!-- END shared -->`, and it is
+the same in every tool down to the byte. The rest is the tool's own: whole
+sections, such as its layout and its tests, and after a part, what the
+tool adds to the section that the part ends in.
+
+## Releases
+
+A release is a signed tag, such as `v1.240`, and a GitHub release of it
+with what the Dockerfile's `dist` target builds for the platforms of
+`release/publish.conf`, and `SHA256SUMS` with its signature. Where
+`release/publish.conf` names an image, a release pushes the image too,
+tagged with the version, the base number and `latest`: `1.240`, `1` and
+`latest`.
+
+- The version is the base number, the first part of the version in
+  `Cargo.toml`, which stays `N.0.0`, and the build number, the count of
+  commits: `1.240`. The base number goes up when an installation can't
+  upgrade without a change of its setup. A build gets the version as
+  `<NAME>_VERSION`, `<NAME>` being the name of the package in upper case
+  with `-` as `_`, and without it the tool reports the version in
+  `Cargo.toml`. `main` stays linear, and a commit that a release tag
+  reaches is never rewritten.
+- `release/publish.sh` releases `main` once CI has passed on it. It drafts
+  the notes from the commits since the last release and opens them in
+  `$EDITOR`, builds everything in Docker, signs the tag, whose message is
+  the notes, and `SHA256SUMS`, then pushes the tag and the image, if there
+  is one, and creates the GitHub release. A run that stops after the tag
+  picks up from it. There is no changelog file: the tags and the releases
+  hold the notes.
+- CI builds the release too, with `release/publish.sh --out`, and
+  publishes nothing: for amd64 alone on a pull request, and for every
+  platform of `release/publish.conf` on `main`. A release build that broke,
+  such as a base image, nFPM or the cross build for arm64, shows there
+  before a release. CI emulates no other platform, so the Dockerfile has to
+  cross-compile for every platform but amd64. The script waits for the
+  workflow by its file name, `ci.yml`.
+- The script takes the name from `Cargo.toml`, which makes the build
+  arguments `<NAME>_VERSION` and `<NAME>_REVISION`, and what is the tool's
+  own from `release/publish.conf`: the image to push, which a tool without
+  one leaves out, and the platforms to build for. A change for one tool
+  alone goes into that file.
+- It needs `gh` signed in, `jq`, `gpg` with the key that signs the tag,
+  `docker login` to the registry of the image if there is one, and a
+  buildx builder that builds for several platforms at once:
+  `docker buildx create --name <builder> --driver docker-container`, then
+  `--builder <builder>`. `--out DIR` builds a release into a directory and
+  publishes nothing, and `--image` or `<NAME>_IMAGE` pushes the image
+  elsewhere.
+<!-- END shared -->
+
+A release of certforge has the archives and the `.deb` and Arch packages
+for x86_64 and aarch64 Linux, and no image: `release/publish.conf` names
+none. Its base number goes up when a host can't upgrade without changing
+its setup, as [Upgrading](doc/upgrading.md) says. The build arguments are
+`CERTFORGE_VERSION` and `CERTFORGE_REVISION`, which the Dockerfile leaves
+unused, as there is no image to label. Beyond the shared script, the
+`.deb` has maintainer scripts of its own in `release/deb/`: a first
+install leaves `certforge.timer` disabled, since the configuration needs
+filling in first, an upgrade keeps the timer enabled or disabled as it
+was, and neither ever starts or stops `certforge.service`, so that a
+renewal in progress finishes. Removing the package stops the timer. The
+Arch package has no scripts and leaves the timer disabled too. Both
+packages install `/etc/certforge/config.toml` as a configuration file,
+which an upgrade doesn't replace once it is edited.
+
+<!-- BEGIN shared -->
+## Deployment details
+
+The tool is public, and anyone runs it on their own infrastructure.
+Nothing from a real deployment may appear in code, tests, examples, docs,
+comments or commit messages: no hostnames, domains, addresses, account or
+organization names, internal tools or private issue trackers. Use the
+domains reserved for examples, such as `example.com`, and made-up names
+instead.
+
+The names that the tool lists after this paragraph are the exception: they
+are the project's own and public on purpose, such as its repository, its
+maintainer and where its releases are published. Only the names listed are
+public: another host of the same domain, or another repository of the same
+account, is not.
+<!-- END shared -->
+
+In certforge, these names are public on purpose:
+
+- `Roman Kivalin <roman@shl.dev>`, the maintainer, in the metadata of the
+  packages and in `LICENSE`.
+- `rkivalin`, the maintainer's account on GitHub, and its repositories
+  `github.com/rkivalin/certforge`, with the releases and the files of
+  certforge, and `github.com/rkivalin/shelter`, which holds the canonical
+  copies of the shared files.
+- `https://github.com/rkivalin.gpg`, the keys that sign the releases.
+- `kivalin.dev`, the site of the project, which shows its docs.
+
+Let's Encrypt's `acme-v02.api.letsencrypt.org`, whose directory
+`directory_url` defaults to, its staging environment,
+`acme-staging-v02.api.letsencrypt.org`, and its pages on
+`letsencrypt.org` that the docs link to are named as the public services
+that they are, and the try-out names the images that Pebble and BIND
+publish, not a deployment. Everything else uses `example.com` and names
+under it, such as `mail.example.com` and `ns1.example.com`, `example.org`
+and `example.net` where more domains are needed, addresses of the ranges
+reserved for documentation, such as `192.0.2.53`, `203.0.113.1` and
+`2001:db8::1`, the TSIG key `certforge.` and made-up certificate names
+such as `mail`. The local try-out above uses `localhost` and `127.0.0.1`.
+
+<!-- BEGIN shared -->
+## Code
+
+- Rust edition 2024 with the default `rustfmt` style. `cargo fmt --check`,
+  `cargo clippy --all-targets -- -D warnings` and `cargo test` pass before
+  a commit, and so do the checks that the tool's own text names.
+- Shell code, in scripts, the Dockerfile and CI steps alike, prints with
+  `printf`, not `echo`, whose handling of backslashes and of a first
+  argument such as `-n` differs between shells.
+- Where code exists only because of another program, such as a client that
+  depends on it, name that program in a comment.
+- Avoid other code comments unless absolutely necessary.
+- Prefer documentation comments on public functions, types and constants.
+  They describe the current state only (no history) and what the item does
+  and how to use it, not how it is implemented.
+- Use American English in names, comments, docs and commit messages:
+  `authorization`, `serialize`, `behavior`.
+- Show sizes in SI units: 1 kB = 1000 bytes, 1 MB = 1000000 bytes. Write a
+  power of 1024 with a binary prefix, as in `16MiB`, and never label it kB,
+  MB or GB.
+<!-- END shared -->
+
+- RFC 8555 defines ACME, with RFC 8737 for TLS-ALPN-01, RFC 2136 and
+  RFC 8945 the dynamic updates and their TSIG signatures, and RFC 6698,
+  RFC 7671 and RFC 7672 the TLSA records of DANE.
+- A message that `doc/troubleshooting.md` quotes, an error or a line of the
+  log, is part of the docs: a change of its words changes the table that
+  quotes it.
+
+<!-- BEGIN shared -->
+## Commits
+
+Conventional commits: `type(scope): summary`, e.g.
+`feat(cli): print the version with --version`,
+`build: cross-compile the release for arm64`.
+
+- `type` is one of `feat`, `fix`, `docs`, `refactor`, `perf`, `test`,
+  `build`, `ci`, `chore`.
+- `scope` is the area touched, such as a module. Reuse the scopes already
+  in `git log`, and leave the scope out when a change spans several.
+- The summary is imperative, starts in lower case, has no final period and
+  keeps the whole line within 72 characters. It says what the commit does,
+  not how.
+- A change that an operator has to act on when upgrading, such as a
+  setting, an argument or a metric that is renamed, has a `!` after its
+  type and scope: `build!: require glibc 2.34 or later`. A
+  `BREAKING CHANGE:` footer may say what to do. The notes of the next
+  release list it under Upgrading.
+- Add a brief body only for what would be hard to understand from the diff.
+  It doesn't retell the diff or the history of the change.
+- No `Co-Authored-By` or other attribution footer.
+<!-- END shared -->
+
+certforge's scopes are the modules of `src/`, such as `config`, `renew`,
+`acme`, `dns`, `dane`, `solver` or `hooks`:
+`test(config): use the example domains in the zone tests`,
+`fix(solver): fail when an HTTP-01 solver binds no address`, and, for a
+change that an operator acts on,
+`feat(config)!: refuse a setting that certforge doesn't know`.
