@@ -70,8 +70,7 @@ it, in the same commit.
   `release/publish.conf` names.
 - `.github/workflows/ci.yml` runs the checks and the tests in the job
   `check`, and builds the release in the job `package`, as "Releases"
-  says. certforge has no steps of its own between the lines
-  `# BEGIN own steps` and `# END own steps`, and no jobs after `package`.
+  says.
 - `doc/` holds the documentation for operators, which `doc/README.md`
   lists: installing, configuration, challenges, DANE, running in
   production, troubleshooting and upgrading. `doc/configuration.md` has a
@@ -242,52 +241,27 @@ rm -rf "$try"
   namespace, and neither does TLS-ALPN-01, a known problem. A `command`
   hook and a `webroot`, served by a web server in the namespace, do.
 
-<!-- BEGIN shared -->
-## Shared files
-
-The tools that are built and released this way share some files as
-identical copies: `rustfmt.toml`, `src/reference.rs` in a tool that writes
-a reference, `release/publish.sh`, the jobs `check` and `package` of
-`.github/workflows/ci.yml` with all that comes before them, and the shared
-text of this file. shelter's repository,
-https://github.com/rkivalin/shelter, holds the canonical copy of each: a
-change to one is made there first and copied to the others unchanged, and
-the copies are compared before a release. What is a tool's own goes where
-each file leaves room for it: the code that gives `src/reference.rs` what
-the tool has, `release/publish.conf`, the steps between the lines
-`# BEGIN own steps` and `# END own steps` of `ci.yml` and its jobs after
-`package`, and this file outside its shared text.
-
-The shared text of this file is in parts, each from a line
-`<!-- BEGIN shared -->` to the next line `<!-- END shared -->`, and it is
-the same in every tool down to the byte. The rest is the tool's own: whole
-sections, such as its layout and its tests, and after a part, what the
-tool adds to the section that the part ends in.
-
 ## Releases
 
 A release is a signed tag, such as `v1.240`, and a GitHub release of it
 with what the Dockerfile's `dist` target builds for the platforms of
-`release/publish.conf`, and `SHA256SUMS` with its signature. Where
-`release/publish.conf` names an image, a release pushes the image too,
-tagged with the version, the base number and `latest`: `1.240`, `1` and
-`latest`.
+`release/publish.conf`, the archives and the `.deb` and Arch packages for
+x86_64 and aarch64 Linux, and `SHA256SUMS` with its signature. There is no
+container image.
 
 - The version is the base number, the first part of the version in
   `Cargo.toml`, which stays `N.0.0`, and the build number, the count of
-  commits: `1.240`. The base number goes up when an installation can't
-  upgrade without a change of its setup. A build gets the version as
-  `<NAME>_VERSION`, `<NAME>` being the name of the package in upper case
-  with `-` as `_`, and without it the tool reports the version in
-  `Cargo.toml`. `main` stays linear, and a commit that a release tag
-  reaches is never rewritten.
+  commits: `1.240`. The base number goes up when a host can't upgrade
+  without changing its setup, as [Upgrading](doc/upgrading.md) says. A build
+  gets the version as `CERTFORGE_VERSION`, and without it certforge reports
+  the version in `Cargo.toml`. `main` stays linear, and a commit that a
+  release tag reaches is never rewritten.
 - `release/publish.sh` releases `main` once CI has passed on it. It drafts
   the notes from the commits since the last release and opens them in
   `$EDITOR`, builds everything in Docker, signs the tag, whose message is
-  the notes, and `SHA256SUMS`, then pushes the tag and the image, if there
-  is one, and creates the GitHub release. A run that stops after the tag
-  picks up from it. There is no changelog file: the tags and the releases
-  hold the notes.
+  the notes, and `SHA256SUMS`, then pushes the tag and creates the GitHub
+  release. A run that stops after the tag picks up from it. There is no
+  changelog file: the tags and the releases hold the notes.
 - CI builds the release too, with `release/publish.sh --out`, and
   publishes nothing: for amd64 alone on a pull request, and for every
   platform of `release/publish.conf` on `main`. A release build that broke,
@@ -296,59 +270,43 @@ tagged with the version, the base number and `latest`: `1.240`, `1` and
   cross-compile for every platform but amd64. The script waits for the
   workflow by its file name, `ci.yml`.
 - The script takes the name from `Cargo.toml`, which makes the build
-  arguments `<NAME>_VERSION` and `<NAME>_REVISION`, and what is the tool's
-  own from `release/publish.conf`: the image to push, which a tool without
-  one leaves out, and the platforms to build for. A change for one tool
-  alone goes into that file.
-- It needs `gh` signed in, `jq`, `gpg` with the key that signs the tag,
-  `docker login` to the registry of the image if there is one, and a
-  buildx builder that builds for several platforms at once:
+  arguments `CERTFORGE_VERSION` and `CERTFORGE_REVISION`, the second of
+  which the Dockerfile leaves unused, and the platforms to build for from
+  `release/publish.conf`. That file names no image, so the script refuses
+  `--image` and `CERTFORGE_IMAGE`.
+- It needs `gh` signed in, `jq`, `gpg` with the key that signs the tag, and
+  a buildx builder that builds for several platforms at once:
   `docker buildx create --name <builder> --driver docker-container`, then
   `--builder <builder>`. `--out DIR` builds a release into a directory and
-  publishes nothing, and `--image` or `<NAME>_IMAGE` pushes the image
-  elsewhere.
-<!-- END shared -->
+  publishes nothing.
 
-A release of certforge has the archives and the `.deb` and Arch packages
-for x86_64 and aarch64 Linux, and no image: `release/publish.conf` names
-none. Its base number goes up when a host can't upgrade without changing
-its setup, as [Upgrading](doc/upgrading.md) says. The build arguments are
-`CERTFORGE_VERSION` and `CERTFORGE_REVISION`, which the Dockerfile leaves
-unused, as there is no image to label. Beyond the shared script, the
-`.deb` has maintainer scripts of its own in `release/deb/`: a first
-install leaves `certforge.timer` disabled, since the configuration needs
-filling in first, an upgrade keeps the timer enabled or disabled as it
-was, and neither ever starts or stops `certforge.service`, so that a
-renewal in progress finishes. Removing the package stops the timer. The
-Arch package has no scripts and leaves the timer disabled too. Both
-packages install `/etc/certforge/config.toml` as a configuration file,
-which an upgrade doesn't replace once it is edited.
+The `.deb` has maintainer scripts in `release/deb/`: a first install
+leaves `certforge.timer` disabled, since the configuration needs filling in
+first, an upgrade keeps the timer enabled or disabled as it was, and
+neither ever starts or stops `certforge.service`, so that a renewal in
+progress finishes. Removing the package stops the timer. The Arch package
+has no scripts and leaves the timer disabled too. Both packages install
+`/etc/certforge/config.toml` as a configuration file, which an upgrade
+doesn't replace once it is edited.
 
-<!-- BEGIN shared -->
 ## Deployment details
 
-The tool is public, and anyone runs it on their own infrastructure.
+certforge is public, and anyone runs it on their own infrastructure.
 Nothing from a real deployment may appear in code, tests, examples, docs,
 comments or commit messages: no hostnames, domains, addresses, account or
 organization names, internal tools or private issue trackers. Use the
 domains reserved for examples, such as `example.com`, and made-up names
 instead.
 
-The names that the tool lists after this paragraph are the exception: they
-are the project's own and public on purpose, such as its repository, its
-maintainer and where its releases are published. Only the names listed are
-public: another host of the same domain, or another repository of the same
-account, is not.
-<!-- END shared -->
-
-In certforge, these names are public on purpose:
+The names below are the exception: they are the project's own and public
+on purpose. Only the names listed are public: another host of the same
+domain, or another repository of the same account, is not.
 
 - `Roman Kivalin <roman@shl.dev>`, the maintainer, in the metadata of the
   packages and in `LICENSE`.
-- `rkivalin`, the maintainer's account on GitHub, and its repositories
+- `rkivalin`, the maintainer's account on GitHub, and its repository
   `github.com/rkivalin/certforge`, with the releases and the files of
-  certforge, and `github.com/rkivalin/shelter`, which holds the canonical
-  copies of the shared files.
+  certforge.
 - `https://github.com/rkivalin.gpg`, the keys that sign the releases.
 - `kivalin.dev`, the site of the project, which shows its docs.
 
@@ -364,12 +322,11 @@ reserved for documentation, such as `192.0.2.53`, `203.0.113.1` and
 `2001:db8::1`, the TSIG key `certforge.` and made-up certificate names
 such as `mail`. The local try-out above uses `localhost` and `127.0.0.1`.
 
-<!-- BEGIN shared -->
 ## Code
 
 - Rust edition 2024 with the default `rustfmt` style. `cargo fmt --check`,
   `cargo clippy --all-targets -- -D warnings` and `cargo test` pass before
-  a commit, and so do the checks that the tool's own text names.
+  a commit.
 - Shell code, in scripts, the Dockerfile and CI steps alike, prints with
   `printf`, not `echo`, whose handling of backslashes and of a first
   argument such as `-n` differs between shells.
@@ -384,8 +341,6 @@ such as `mail`. The local try-out above uses `localhost` and `127.0.0.1`.
 - Show sizes in SI units: 1 kB = 1000 bytes, 1 MB = 1000000 bytes. Write a
   power of 1024 with a binary prefix, as in `16MiB`, and never label it kB,
   MB or GB.
-<!-- END shared -->
-
 - RFC 8555 defines ACME, with RFC 8737 for TLS-ALPN-01, RFC 2136 and
   RFC 8945 the dynamic updates and their TSIG signatures, and RFC 6698,
   RFC 7671 and RFC 7672 the TLSA records of DANE.
@@ -393,7 +348,6 @@ such as `mail`. The local try-out above uses `localhost` and `127.0.0.1`.
   log, is part of the docs: a change of its words changes the table that
   quotes it.
 
-<!-- BEGIN shared -->
 ## Commits
 
 Conventional commits: `type(scope): summary`, e.g.
@@ -415,7 +369,6 @@ Conventional commits: `type(scope): summary`, e.g.
 - Add a brief body only for what would be hard to understand from the diff.
   It doesn't retell the diff or the history of the change.
 - No `Co-Authored-By` or other attribution footer.
-<!-- END shared -->
 
 certforge's scopes are the modules of `src/`, such as `config`, `renew`,
 `acme`, `dns`, `dane`, `solver` or `hooks`:

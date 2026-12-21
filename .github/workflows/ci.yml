@@ -1,12 +1,3 @@
-# The jobs `check` and `package`, and all that comes before them, are the
-# same text in every tool that is built this way: they are changed in
-# shelter's repository first, https://github.com/rkivalin/shelter, and
-# copied from there unchanged. In them, only the steps between a line
-# `# BEGIN own steps` and the next `# END own steps` are the tool's own:
-# before the checks, what they need, such as packages to install and
-# services to start, and after the tests, checks of its own. The two lines
-# stay where they are, with nothing between them in a tool without such
-# steps. The jobs after `package` are the tool's own too.
 name: CI
 
 on:
@@ -33,13 +24,9 @@ jobs:
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # BEGIN own steps, before the checks
-      # END own steps
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
-      # BEGIN own steps, after the tests
-      # END own steps
 
   # Builds the release as release/publish.sh does, and publishes nothing:
   # for linux/amd64 alone on a pull request, and on main for every platform

@@ -1,9 +1,4 @@
 #!/bin/sh
-# This file is the same in every tool that releases this way: it is changed
-# in shelter's repository first, https://github.com/rkivalin/shelter, and
-# copied from there unchanged. A tool says what is its own in
-# release/publish.conf and never changes this file.
-#
 # Builds a release of the package that Cargo.toml names and publishes it: a
 # signed tag, a GitHub release with the archives and packages, and the
 # container image if release/publish.conf names one. See "Releases" in
