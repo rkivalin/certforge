@@ -8,20 +8,36 @@ use std::path::PathBuf;
     about = "ACME certificate manager with DANE and systemd integration"
 )]
 pub struct Cli {
-    /// Config file path
-    #[arg(short, long, default_value = "/etc/certforge/config.toml")]
+    /// The configuration file
+    #[arg(
+        short,
+        long,
+        value_name = "FILE",
+        default_value = "/etc/certforge/config.toml"
+    )]
     pub config: PathBuf,
 
-    /// Increase verbosity (-v, -vv, -vvv)
+    /// Log more: `-v` adds the debug messages, `-vv` the trace messages, and
+    /// `-vvv` those of the libraries too
+    ///
+    /// `RUST_LOG` in the environment takes the place of these levels, as in
+    /// `RUST_LOG=certforge=debug`.
     #[arg(short, long, action = clap::ArgAction::Count)]
     pub verbose: u8,
 
-    /// Show what would be done without making changes
+    /// Have `renew` and `issue` say what they would renew, and `dane-publish`
+    /// print the records
+    ///
+    /// `renew` and `issue` order no certificate, write no key or certificate
+    /// and run no hook. They can still register an ACME account when none
+    /// loads, and write the state file.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
 
-    /// State directory
-    #[arg(long, default_value = "/var/lib/certforge")]
+    /// The directory of the state that certforge keeps between runs
+    ///
+    /// It holds a key rotation that waits for its TLSA records.
+    #[arg(long, value_name = "DIR", default_value = "/var/lib/certforge")]
     pub state_dir: PathBuf,
 
     #[command(subcommand)]
@@ -30,49 +46,56 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Check all certificates and renew those expiring soon
+    /// Renew the certificates that are due, then run the hooks that they
+    /// trigger
+    ///
+    /// A certificate is due when its file is missing or can't be read, or when
+    /// it expires within its `renew_before_days`.
     Renew {
-        /// Only renew the named certificate
+        /// Renew only the certificate of this name
         #[arg(long)]
         name: Option<String>,
 
-        /// Force renewal even if not expiring soon
+        /// Renew whether or not the time has come
         #[arg(long)]
         force: bool,
     },
 
-    /// Show status of all configured certificates
+    /// Show each certificate, when it expires and whether it is due
+    ///
+    /// It reads the files and asks no server.
     Status {
-        /// Only show status for the named certificate
+        /// Show only the certificate of this name
         #[arg(long)]
         name: Option<String>,
     },
 
-    /// Force-issue a specific certificate
+    /// Renew a certificate now, as `renew --name NAME --force` does
     Issue {
-        /// Certificate name
+        /// The certificate to renew, by its name
         #[arg(long)]
         name: String,
     },
 
-    /// Force-(re)publish DANE TLSA records
+    /// Publish the TLSA records of the certificates as their files have them
     DanePublish {
-        /// Only publish for the named certificate
+        /// Publish only those of the certificate of this name
         #[arg(long)]
         name: Option<String>,
     },
 
-    /// Query and verify published TLSA records against current certs
+    /// Check the TLSA records that the DNS server has, and exit with 1 when
+    /// one is missing or differs
     DaneCheck {
-        /// Only check the named certificate
+        /// Check only those of the certificate of this name
         #[arg(long)]
         name: Option<String>,
     },
 
-    /// Validate configuration file
+    /// Check the configuration, and print a line for each certificate
     ConfigCheck,
 
-    /// Manage ACME account
+    /// Manage the ACME account
     Account {
         #[command(subcommand)]
         action: AccountAction,
@@ -81,11 +104,11 @@ pub enum Command {
 
 #[derive(Subcommand)]
 pub enum AccountAction {
-    /// Create a new ACME account
+    /// Register a new account at the CA, and write it over the account file
     Create,
-    /// Show account information
+    /// Print the URL that the CA knows the account by
     Show,
-    /// Deactivate the account
+    /// Deactivate the account at the CA, for good, and delete its file
     Deactivate,
 }
 
