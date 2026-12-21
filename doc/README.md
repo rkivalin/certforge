@@ -9,8 +9,8 @@ the services that use the certificates.
 
 - [Installing certforge](install.md): what it needs, getting it, the
   configuration, the ACME account, the first certificate and the timer.
-- [Configuration](configuration.md): every setting, the command line and
-  the systemd units.
+- [Configuration](configuration.md): every setting, the command line, the
+  environment and the systemd units.
 - [Challenges](challenges.md): DNS-01, HTTP-01 and TLS-ALPN-01, dynamic
   updates and their keys, wildcards, a delegated challenge name,
   certificates for IP addresses and a solver for each domain.

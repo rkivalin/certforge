@@ -495,7 +495,7 @@ The options come before the command, as in `certforge --dry-run renew`.
 - `--verbose`, `-v`: more detail in the log. `-v` adds the debug messages
   of certforge, `-vv` its trace messages, and `-vvv` those of the
   libraries that it uses. `RUST_LOG` in the environment takes precedence,
-  as in `RUST_LOG=certforge=debug`.
+  as in `RUST_LOG=certforge=debug` ([The environment](#the-environment)).
 - `--help` and `--version`.
 
 The commands:
@@ -530,6 +530,40 @@ run went through, even if a certificate wasn't renewed ([When a renewal
 fails](production.md#when-a-renewal-fails)), and with another one when it
 couldn't start: a configuration that it refuses, an account that it can
 neither load nor register.
+
+## The environment
+
+certforge reads these variables of its environment, itself or through the
+libraries that it uses:
+
+- `RUST_LOG`: which messages are logged, in place of the levels that
+  `--verbose` gives: a level, such as `debug`, or a level for each module,
+  as in `certforge=debug,instant_acme=debug`. A value that certforge can't
+  read is ignored.
+- `NO_COLOR`: set to anything but an empty string, turns off the colors of
+  the log.
+- `SSL_CERT_FILE` and `SSL_CERT_DIR`: a file of certificates, in PEM, and
+  directories of them, separated by colons, of the authorities that
+  certforge trusts for the HTTPS of the CA's ACME server. With either set,
+  certforge trusts those in place of the authorities of the system, as for
+  a CA whose root the system doesn't have.
+- `DBUS_SYSTEM_BUS_ADDRESS`: the address of the system bus, through which
+  the hooks `systemd-reload` and `systemd-restart` reach systemd, when it
+  isn't `unix:path=/var/run/dbus/system_bus_socket`.
+- `PATH`: the directories that certforge finds `systemd-creds` in, and the
+  program of a `command` hook that isn't given by its full path.
+
+A `command` hook runs with the environment of certforge, to which certforge
+adds nothing.
+
+The service has the environment that systemd gives it, which a drop-in
+changes with `Environment=`, as in this one of
+`sudo systemctl edit certforge.service`:
+
+```ini
+[Service]
+Environment=RUST_LOG=certforge=debug
+```
 
 ## The systemd units
 
