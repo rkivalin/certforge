@@ -4,6 +4,10 @@
 # below to match your environment. No certificates will be managed
 # until at least one [[certificate]] block is uncommented.
 
+# Default solver for all certificates (can be overridden per-certificate).
+# A key of the top level, it goes above the first table.
+# default_solver = "dns"
+
 [acme]
 directory_url = "https://acme-v02.api.letsencrypt.org/directory"
 # Use staging for testing:
@@ -15,9 +19,6 @@ directory_url = "https://acme-v02.api.letsencrypt.org/directory"
 account_key_path = "/etc/certforge/account.key"
 
 contact = ["mailto:admin@example.com"]
-
-# Default solver for all certificates (can be overridden per-certificate)
-# default_solver = "dns"
 
 # DNS client connections — referenced by solvers and DANE blocks
 [dns.main]
@@ -54,7 +55,7 @@ dns = "main"                    # references [dns.main]
 # type = "http-01"
 # listen = "[::]:80"            # single address
 # # listen = ["[::]:80", "[::]:8080"]  # multiple: try all, succeed if any binds
-# # OR: webroot = "/var/www/acme"
+# # webroot = "/var/www/acme"     # in place of listen: a web server's directory
 
 # [solver.tls]
 # type = "tls-alpn-01"
