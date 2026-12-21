@@ -3,6 +3,12 @@ use std::path::Path;
 use crate::config::{self, CertificateConfig};
 use crate::error::{Error, Result};
 
+/// The mode of the file of a certificate's key when `key_mode` doesn't set it.
+pub const KEY_MODE: u32 = 0o600;
+
+/// The mode of the file of a certificate when `cert_mode` doesn't set it.
+pub const CERT_MODE: u32 = 0o644;
+
 /// Apply configured file permissions (mode, owner, group) to a path.
 /// Only makes system calls when the current state differs from the desired state.
 /// In dry_run mode, logs what would change without applying.
@@ -87,7 +93,7 @@ pub fn ensure_permissions(cert_config: &CertificateConfig, dry_run: bool) -> Res
             apply(
                 key_path,
                 cert_config.key_mode.as_deref(),
-                0o600,
+                KEY_MODE,
                 cert_config.key_owner.as_deref(),
                 cert_config.key_group.as_deref(),
                 dry_run,
@@ -96,7 +102,7 @@ pub fn ensure_permissions(cert_config: &CertificateConfig, dry_run: bool) -> Res
         apply(
             &cert_config.cert_path,
             cert_config.cert_mode.as_deref(),
-            0o644,
+            CERT_MODE,
             cert_config.cert_owner.as_deref(),
             cert_config.cert_group.as_deref(),
             dry_run,
