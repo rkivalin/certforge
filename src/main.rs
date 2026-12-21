@@ -9,6 +9,11 @@ mod error;
 mod hooks;
 mod keys;
 mod permissions;
+#[cfg(test)]
+#[allow(dead_code)]
+mod reference;
+#[cfg(test)]
+mod reference_data;
 mod renew;
 mod solver;
 mod state;

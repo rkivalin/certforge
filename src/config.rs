@@ -6,37 +6,86 @@ use serde::Deserialize;
 
 use crate::error::{Error, Result};
 
+/// The configuration file of certforge, in TOML: `/etc/certforge/config.toml`,
+/// or the file that `--config` names. certforge reads it each time it runs. A
+/// key that certforge doesn't know is ignored, without an error or a warning.
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Config {
+    /// The certificate authority and the account at it.
     pub acme: AcmeConfig,
 
-    /// Global default solver name for certificates that don't specify one.
+    /// The solver of each domain whose certificate names none, by its name in
+    /// `[solver.<name>]`, as in `"dns"`. Without it, every certificate needs
+    /// `solver` or `solvers`. `config-check` refuses a name that no solver
+    /// has, and a domain left without a solver.
+    ///
+    /// A TOML file has the keys of its top level before its first table, so
+    /// `default_solver` goes above `[acme]`. Written below it, it is a key of
+    /// `[acme]`, which certforge ignores.
     pub default_solver: Option<String>,
 
-    /// Named DNS client connections, referenced by solvers and DANE blocks.
+    /// A DNS client: a server that takes dynamic updates (RFC 2136) for some
+    /// zones, and the TSIG key that signs them. DNS-01 solvers publish the TXT
+    /// records of their challenges through one, and DANE blocks their TLSA
+    /// records. `<name>` is how they refer to it, as `main` in `[dns.main]`.
+    ///
+    /// certforge sends every message to the server over TCP, signed with the
+    /// key, the queries of `dane-check` included, and waits up to 10 seconds
+    /// for an answer.
     #[serde(default)]
     pub dns: HashMap<String, DnsClientConfig>,
 
-    /// Named challenge solvers.
+    /// A challenge solver: how the challenges of a domain are answered.
+    /// `<name>` is how certificates and `default_solver` refer to it, as `dns`
+    /// in `[solver.dns]`. Its other settings depend on its `type`.
     #[serde(default)]
     pub solver: HashMap<String, SolverConfig>,
 
-    /// Named hooks, run after all renewals in definition order.
+    /// A named hook: an action that certificates name in their `hooks`. It
+    /// runs once, after the certificates of a run have been renewed, if at
+    /// least one of those that name it was. Named hooks run in the order of
+    /// the file.
     #[serde(default)]
     pub hook: Vec<NamedHookConfig>,
 
+    /// A certificate: its names, its key, the challenges that its names are
+    /// validated with, and where its files go. A configuration has a
+    /// `[[certificate]]` for each.
     #[serde(rename = "certificate", default)]
     pub certificates: Vec<CertificateConfig>,
 }
 
+/// The certificate authority and the account at it.
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct AcmeConfig {
+    /// The URL of the directory of the CA's ACME server. The default is the
+    /// production environment of Let's Encrypt, and
+    /// `"https://acme-staging-v02.api.letsencrypt.org/directory"` is its
+    /// staging environment, for trying a configuration out.
+    ///
+    /// The URL counts when an account is registered. An account keeps the URL
+    /// that it was registered with, which its file holds, so another URL needs
+    /// a new account file too.
     #[serde(default = "default_directory_url")]
     pub directory_url: String,
 
+    /// A file encrypted with `systemd-creds` that holds the ACME account, as
+    /// `account_key_path` does. certforge encrypts it when it registers the
+    /// account. One of the two is required, and with both, this one is used.
     pub account_key_credential: Option<PathBuf>,
+    /// A file that holds the ACME account: its private key, the URL that the
+    /// CA knows it by and the URL of the CA's directory, as JSON. certforge
+    /// writes it, with the mode `0600`, when it registers the account: with
+    /// `certforge account create`, or at a run that finds no file there. One
+    /// of `account_key_credential` and `account_key_path` is required.
     pub account_key_path: Option<PathBuf>,
 
+    /// How the CA may reach the holder of the account, as URLs:
+    /// `["mailto:admin@example.com"]`, at least one. They are sent when the
+    /// account is registered, and a change later doesn't reach the CA.
+    #[cfg_attr(test, schemars(length(min = 1)))]
     pub contact: Vec<String>,
 }
 
@@ -44,26 +93,50 @@ fn default_directory_url() -> String {
     "https://acme-v02.api.letsencrypt.org/directory".to_string()
 }
 
-/// DNS client connection config, used for both RFC 2136 updates (solvers) and DANE TLSA publication.
+/// A DNS client: a server that takes dynamic updates for some zones, and the
+/// TSIG key that signs them, for DNS-01 solvers and DANE blocks.
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct DnsClientConfig {
+    /// The server that takes the updates, the primary of the zones, as a host
+    /// name or an address: `"ns1.example.com"`, `"192.0.2.53"`. A name is
+    /// looked up through the resolver of the system at each connection, and
+    /// certforge connects to the first address that it gets.
     pub server: String,
 
-    /// Single zone (convenience shorthand).
+    /// The zone that the server takes updates for, as in `"example.com"`. One
+    /// of `zone` and `zones` is required.
     #[serde(default)]
     pub zone: Option<String>,
-    /// Multiple zones served by this DNS client.
+    /// The zones that the server takes updates for, when there are several:
+    /// `["example.com", "example.org"]`. With `zone` too, the zones of both
+    /// count. A name goes to the zone that it ends in, the longest one when
+    /// several match. `config-check` refuses a domain of a DNS-01 solver and a
+    /// TLSA name of a DANE block that no zone of their client takes.
     #[serde(default)]
     pub zones: Option<Vec<String>>,
 
+    /// A file encrypted with `systemd-creds` that holds the secret of the TSIG
+    /// key, as `tsig_key_path` does. One of the two is required, and with
+    /// both, this one is used.
     pub tsig_key_credential: Option<PathBuf>,
+    /// A file that holds the secret of the TSIG key, in base64, as the line
+    /// `secret` of a key that `tsig-keygen` writes has it, without the quotes,
+    /// and nothing else. White space in it is left out. A file whose content
+    /// isn't base64 is taken as the bytes of the secret.
     pub tsig_key_path: Option<PathBuf>,
 
+    /// The name of the TSIG key, as the server knows it: `"certforge."`.
     pub tsig_key_name: String,
+    /// The algorithm of the TSIG key, as the server has it.
     #[serde(default = "default_tsig_algorithm")]
     pub tsig_algorithm: TsigAlgorithm,
+    /// The port of the server.
     #[serde(default = "default_dns_port")]
+    #[cfg_attr(test, schemars(range(min = 1)))]
     pub port: u16,
+    /// How certforge sends its messages to the server. It uses TCP either
+    /// way, and logs a warning for `"udp"`.
     #[serde(default = "default_dns_protocol")]
     pub protocol: DnsProtocol,
 }
@@ -102,17 +175,24 @@ impl DnsClientConfig {
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize, schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum TsigAlgorithm {
+    /// HMAC with SHA-256.
     HmacSha256,
+    /// HMAC with SHA-384.
     HmacSha384,
+    /// HMAC with SHA-512.
     HmacSha512,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize, schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum DnsProtocol {
+    /// TCP.
     Tcp,
+    /// TCP too, with a warning each time certforge connects to the server.
     Udp,
 }
 
@@ -132,36 +212,74 @@ fn default_propagation_delay() -> u64 {
     5
 }
 
-/// Challenge solver configuration, tagged by type.
+/// A challenge solver, of the type that its `type` names.
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(
+    test,
+    schemars(transform = crate::reference_data::describe_tag(
+        "type",
+        "The challenge that the solver answers."
+    ))
+)]
 #[serde(tag = "type")]
 pub enum SolverConfig {
+    /// DNS-01: certforge publishes a TXT record for each challenge through a
+    /// DNS client, and removes it once the order is done. It is the one
+    /// challenge for a wildcard.
     #[serde(rename = "dns-01")]
     Dns01 {
-        /// Reference to a [dns.*] client config by name.
+        /// The DNS client that publishes the TXT records of the challenges, by
+        /// its name in `[dns.<name>]`: `"main"`. `config-check` refuses a name
+        /// that no DNS client has.
         dns: String,
-        /// Seconds to wait for DNS propagation after publishing challenge records.
+        /// How many seconds certforge waits, once it has published the TXT
+        /// records of a certificate, before it has the CA check them, so that
+        /// the other servers of the zone have them by then. When the domains
+        /// of a certificate use several solvers, the longest delay counts.
         #[serde(default = "default_propagation_delay")]
         propagation_delay: u64,
     },
+    /// HTTP-01: the CA fetches the answer to each challenge from port 80 of
+    /// the domain, which certforge serves from a server of its own or writes
+    /// into a web server's directory. It is the one challenge for an IP
+    /// address.
     #[serde(rename = "http-01")]
     Http01 {
-        /// Address(es) to listen on for standalone HTTP server.
-        /// Accepts a single address or a list. If multiple are given,
-        /// certforge tries all and succeeds if at least one binds.
+        /// The address and the port that certforge serves the challenges on,
+        /// over HTTP, while it runs, as `"[::]:80"`, or a list of them, as
+        /// `["[::]:80", "[::]:8080"]`. An address needs its port, and the CA
+        /// connects to port 80. certforge serves on each address that it can
+        /// bind, and logs a warning for the others: when it can bind none, the
+        /// order fails. One of `listen` and `webroot` is required, and not
+        /// both.
         listen: Option<OneOrMany<SocketAddr>>,
-        /// Directory to write challenge tokens for an existing web server.
+        /// A directory that a web server serves at port 80 of the domains of
+        /// the solver, as `"/var/www/acme"`. certforge writes a file for each
+        /// challenge into `.well-known/acme-challenge/` under it, creating the
+        /// directories that are missing, and deletes the file once the order
+        /// is done.
         webroot: Option<PathBuf>,
     },
+    /// TLS-ALPN-01: the CA connects to port 443 of the domain, where certforge
+    /// answers each challenge on TLS from a server of its own. Today a
+    /// connection of the CA to it stops certforge, so no certificate is issued
+    /// with this solver.
     #[serde(rename = "tls-alpn-01")]
     TlsAlpn01 {
-        /// Address(es) to listen on for the TLS-ALPN server.
+        /// The address and the port that certforge serves the challenges on,
+        /// over TLS, while it runs, as `"[::]:443"`, or a list of them, as
+        /// `["[::]:443", "[::]:8443"]`. An address needs its port, and the CA
+        /// connects to port 443. certforge serves on each address that it can
+        /// bind, and logs a warning for the others: when it can bind none, the
+        /// order fails.
         listen: OneOrMany<SocketAddr>,
     },
 }
 
-/// Serde helper: accept a single value or a list.
+/// A value, or a list of values.
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum OneOrMany<T> {
     One(T),
@@ -177,72 +295,168 @@ impl<T: Clone> OneOrMany<T> {
     }
 }
 
+/// A certificate, its key, how its names are validated and where its files
+/// go.
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct CertificateConfig {
+    /// The name of the certificate in the log and in commands, as in
+    /// `certforge issue --name mail`, not empty. `config-check` refuses a name
+    /// used twice.
+    #[cfg_attr(test, schemars(length(min = 1)))]
     pub name: String,
-    /// Domain names and/or IP addresses for the certificate SANs.
+    /// The names and the IP addresses that the certificate is for, as in
+    /// `["example.com", "www.example.com"]`, at least one. A wildcard,
+    /// `"*.example.com"`, needs DNS-01, and an address, such as
+    /// `"203.0.113.1"` or `"2001:db8::1"`, needs HTTP-01.
+    ///
+    /// Write names in lower case and IPv6 addresses in their shortest form, as
+    /// the CA writes them back: certforge matches each challenge of the CA to
+    /// its domain by comparing the two. A change takes effect when the
+    /// certificate is next renewed, or at once with `certforge issue`.
+    #[cfg_attr(test, schemars(length(min = 1)))]
     pub domains: Vec<String>,
 
+    /// The type of the key, ECDSA with one of two curves. When the type
+    /// changes, the next renewal makes a new key of the new type.
+    ///
+    /// `config-check` also takes `"rsa2048"` and `"rsa4096"`, but certforge
+    /// can neither make nor use an RSA key: the renewal of a certificate with
+    /// one of them fails with `RSA key generation not yet supported`, and no
+    /// certificate is issued.
     #[serde(default = "default_key_type")]
     pub key_type: KeyType,
 
+    /// A file encrypted with `systemd-creds` that holds the private key, as
+    /// `key_path` does. One of the two is required, and with both, this one is
+    /// used. A service loads it with `LoadCredentialEncrypted=`, and
+    /// `key_mode`, `key_owner` and `key_group` don't apply to it.
     pub key_credential: Option<PathBuf>,
+    /// A file that holds the private key, as PEM, in PKCS #8. certforge makes
+    /// the key when it first issues the certificate and writes it there,
+    /// creating the directory if it is missing, and keeps it at renewals
+    /// unless `rotate_key` is on. A key put there beforehand is used if it is
+    /// a PKCS #8 key of `key_type`, in PEM or DER, and replaced by a new one
+    /// otherwise.
     pub key_path: Option<PathBuf>,
-    /// File mode for key_path (octal string, e.g. "0640"). Default: "0600".
+    /// The mode of the file of `key_path`, in octal, as in `"0640"`.
+    /// `config-check` refuses what isn't an octal number.
+    ///
+    /// certforge sets the mode, the owner and the group of the key and of the
+    /// certificate each time `renew` or `issue` runs, on the files that exist,
+    /// and again when it writes them.
     #[serde(default)]
+    #[cfg_attr(
+        test,
+        schemars(extend("default" = format!("{:04o}", crate::permissions::KEY_MODE)))
+    )]
     pub key_mode: Option<String>,
-    /// Owner user for key_path.
+    /// The user that owns the file of `key_path`, by name: `"root"`. Without
+    /// it, the owner stays as it is. `config-check` doesn't look the name up:
+    /// a user that the system doesn't have is logged as a warning at each run,
+    /// and fails a renewal once its certificate is written, before its TLSA
+    /// records and its hooks.
     #[serde(default)]
     pub key_owner: Option<String>,
-    /// Owner group for key_path.
+    /// The group of the file of `key_path`, by name: `"postfix"`. Without it,
+    /// the group stays as it is. A group that the system doesn't have fails
+    /// as a user does.
     #[serde(default)]
     pub key_group: Option<String>,
 
+    /// The file that the certificate goes to, as PEM: the certificate, then
+    /// the certificates of the CA that it chains to, as the CA sent them,
+    /// which is what a service takes as its full chain. certforge creates the
+    /// directory if it is missing. It reads the file to learn when the
+    /// certificate expires, and renews a certificate whose file is missing or
+    /// can't be read.
     pub cert_path: PathBuf,
-    /// File mode for cert_path (octal string, e.g. "0644"). Default: "0644".
+    /// The mode of the file of `cert_path`, in octal, as in `"0640"`.
+    /// `config-check` refuses what isn't an octal number.
     #[serde(default)]
+    #[cfg_attr(
+        test,
+        schemars(extend("default" = format!("{:04o}", crate::permissions::CERT_MODE)))
+    )]
     pub cert_mode: Option<String>,
-    /// Owner user for cert_path.
+    /// The user that owns the file of `cert_path`, by name. Without it, the
+    /// owner stays as it is.
     #[serde(default)]
     pub cert_owner: Option<String>,
-    /// Owner group for cert_path.
+    /// The group of the file of `cert_path`, by name. Without it, the group
+    /// stays as it is.
     #[serde(default)]
     pub cert_group: Option<String>,
 
-    /// ACME profile to use for the order.
-    /// Some providers require a specific profile for certain certificate types
-    /// (e.g., Let's Encrypt requires "shortlived" for IP address certificates).
+    /// The profile of the CA that the certificate is ordered with, as in
+    /// `"shortlived"`. Without it, the CA's default. A profile that the CA
+    /// doesn't have fails the order. Let's Encrypt issues certificates for IP
+    /// addresses only in its `shortlived` profile, whose certificates last
+    /// about six days.
     pub profile: Option<String>,
 
+    /// How many days before it expires the certificate is renewed. The days
+    /// left are rounded to the nearest whole day, so `3` renews a certificate
+    /// that has 3 days and 11 hours left. A run that finds the certificate in
+    /// that window renews it, and if that fails, the next run tries again.
     #[serde(default = "default_renew_before_days")]
     pub renew_before_days: u32,
 
+    /// Whether each renewal makes a new key. `false` keeps the key once it is
+    /// made, and with it the TLSA records that depend on the key alone. With a
+    /// DANE block whose `pre_publish` is on, the certificate isn't renewed
+    /// today once its records are published, as `pre_publish` says.
     #[serde(default)]
     pub rotate_key: bool,
 
-    /// Single solver name for all domains.
+    /// The solver of every domain of the certificate, by its name in
+    /// `[solver.<name>]`, as in `"dns"`. Without it or `solvers`, the domains
+    /// use `default_solver`. `config-check` refuses `solver` and `solvers`
+    /// together.
     pub solver: Option<String>,
-    /// Per-domain solver names (must match domains length).
+    /// A solver for each domain, in the order of `domains`, for a certificate
+    /// whose domains are validated in different ways. `config-check` refuses a
+    /// list that has more or fewer entries than `domains`. Today a challenge
+    /// can go to the solver of another domain when the solvers of one
+    /// certificate differ, and the order fails.
     pub solvers: Option<Vec<String>>,
 
+    /// A DANE block of the certificate: a TLSA record that certforge publishes
+    /// at names of the DNS through a DNS client, each time it issues the
+    /// certificate. A certificate can have several, as for names in zones of
+    /// different DNS clients.
     #[serde(default)]
     pub dane: Vec<DaneConfig>,
 
-    /// Named hooks to run after renewal (references [[hook]] entries by name).
+    /// The named hooks that a renewal of the certificate triggers, by their
+    /// names in `[[hook]]`: `["reload-postfix"]`. `config-check` refuses a
+    /// name that no named hook has.
     #[serde(default)]
     pub hooks: Vec<String>,
 
-    /// Inline hooks, run per-certificate immediately after renewal.
+    /// An inline hook of the certificate: it runs right after each renewal of
+    /// the certificate, once its TLSA records are published. A certificate can
+    /// have several, which run in the order of the file. Each is the
+    /// certificate's own, so two certificates with the same inline hook run it
+    /// once each.
     #[serde(default, rename = "hook")]
     pub inline_hooks: Vec<HookConfig>,
 }
 
+/// The type of the key of a certificate.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize, schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum KeyType {
+    /// ECDSA with the curve P-256.
     EcdsaP256,
+    /// ECDSA with the curve P-384.
     EcdsaP384,
+    /// RSA of 2048 bits, which certforge can neither make nor use.
+    #[cfg_attr(test, schemars(skip))]
     Rsa2048,
+    /// RSA of 4096 bits, which certforge can neither make nor use.
+    #[cfg_attr(test, schemars(skip))]
     Rsa4096,
 }
 
@@ -265,36 +479,71 @@ fn default_renew_before_days() -> u32 {
     30
 }
 
+/// A DANE block: the TLSA record of a certificate, and the names that it is
+/// published at.
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct DaneConfig {
-    /// Reference to a [dns.*] client config for TLSA record updates.
+    /// The DNS client that publishes the records, by its name in
+    /// `[dns.<name>]`: `"main"`. `config-check` refuses a name that no DNS
+    /// client has.
     pub dns: String,
 
+    /// The certificate usage of the record. certforge computes the record from
+    /// the certificate that it issued, whatever the usage, so `"ta"` and
+    /// `"pkix-ta"`, which name the certificate of an authority, don't give
+    /// what a client looks for.
     #[serde(default = "default_dane_usage")]
     pub usage: DaneUsage,
+    /// What the record matches.
     #[serde(default = "default_dane_selector")]
     pub selector: DaneSelector,
+    /// How the record holds what it matches.
     #[serde(default = "default_dane_matching")]
     pub matching: DaneMatching,
 
+    /// The names of the TLSA records: `_`, the port, `._tcp.` and the name
+    /// that clients reach the service at, as in
+    /// `["_25._tcp.mail.example.com"]`, at least one. Each name gets the same
+    /// record. `config-check` refuses a name that no zone of the DNS client
+    /// takes. certforge replaces every TLSA record at these names, so each
+    /// name belongs to one block of one certificate.
+    #[cfg_attr(test, schemars(length(min = 1)))]
     pub names: Vec<String>,
 
+    /// The TTL of the records, in seconds. With `pre_publish`, it is also how
+    /// long certforge waits between publishing the record of a new key and
+    /// using the key.
     #[serde(default = "default_dane_ttl")]
     pub ttl: u32,
 
+    /// Whether the record of a new key is published next to the old one, a
+    /// TTL ahead of the renewal that brings the key in. It applies only with
+    /// `rotate_key` and `selector = "spki"`. Today the record of the new key
+    /// can't be added while a TLSA record is published at the name, so with
+    /// `rotate_key` on, the certificate isn't renewed.
     #[serde(default)]
     pub pre_publish: bool,
 }
 
+/// The certificate usage of a TLSA record.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize, schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum DaneUsage {
+    /// PKIX-TA, 0: the certificate of an authority that the chain of the
+    /// server's certificate has, which a client also validates as usual.
     #[serde(rename = "pkix-ta")]
     PkixTa,
+    /// PKIX-EE, 1: the certificate of the server, which a client also
+    /// validates as usual.
     #[serde(rename = "pkix-ee")]
     PkixEe,
+    /// DANE-TA, 2: the certificate of an authority that the chain of the
+    /// server's certificate has, as a trust anchor of its own.
     #[serde(rename = "ta")]
     Ta,
+    /// DANE-EE, 3: the certificate of the server, whatever its chain.
     #[serde(rename = "ee")]
     Ee,
 }
@@ -310,10 +559,14 @@ impl std::fmt::Display for DaneUsage {
     }
 }
 
+/// What a TLSA record matches.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize, schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum DaneSelector {
+    /// 0: the whole certificate, which changes at each renewal.
     Full,
+    /// 1: the public key, which stays as long as the key does.
     Spki,
 }
 
@@ -326,11 +579,16 @@ impl std::fmt::Display for DaneSelector {
     }
 }
 
+/// How a TLSA record holds what it matches.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize, schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum DaneMatching {
+    /// 0: as it is.
     Full,
+    /// 1: as its SHA-256 hash.
     Sha256,
+    /// 2: as its SHA-512 hash.
     Sha512,
 }
 
@@ -360,17 +618,47 @@ fn default_dane_ttl() -> u32 {
     300
 }
 
+/// A hook, of the type that its `type` names.
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(
+    test,
+    schemars(transform = crate::reference_data::describe_tag("type", "What the hook does."))
+)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum HookConfig {
-    SystemdReload { unit: String },
-    SystemdRestart { unit: String },
-    Command { command: Vec<String> },
+    /// Reloads a systemd unit, if it is active.
+    SystemdReload {
+        /// The systemd unit to reload, as `"nginx.service"`. certforge asks
+        /// systemd through D-Bus, and leaves a unit that isn't active alone,
+        /// so that it doesn't start a service that was stopped.
+        unit: String,
+    },
+    /// Restarts a systemd unit, if it is active.
+    SystemdRestart {
+        /// The systemd unit to restart, as `"nginx.service"`. certforge asks
+        /// systemd through D-Bus, and leaves a unit that isn't active alone,
+        /// so that it doesn't start a service that was stopped.
+        unit: String,
+    },
+    /// Runs a program.
+    Command {
+        /// The program and its arguments, as a list, not empty:
+        /// `["/usr/local/bin/deploy-cert", "--name", "mail"]`. It runs without
+        /// a shell, as root, with the environment of certforge, which waits
+        /// for it to exit. An exit status other than 0 is logged, with what the
+        /// program wrote to its standard error.
+        #[cfg_attr(test, schemars(length(min = 1)))]
+        command: Vec<String>,
+    },
 }
 
-/// A named hook that can be referenced by certificates.
+/// A hook that certificates name in their `hooks`.
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct NamedHookConfig {
+    /// The name that certificates give in `hooks`, as `"reload-postfix"`.
+    /// `config-check` refuses a name used twice.
     pub name: String,
     #[serde(flatten)]
     pub hook: HookConfig,

@@ -70,3 +70,9 @@ libc = "0.2"
 
 # systemd D-Bus
 zbus = "5"
+
+[dev-dependencies]
+# What src/reference.rs needs, in the tests alone
+clap = { version = "4", features = ["env"] }
+# The JSON Schema of the configuration file, in doc/reference.json
+schemars = "1"

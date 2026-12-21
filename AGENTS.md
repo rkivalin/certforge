@@ -18,11 +18,12 @@ It is a single Rust binary (tokio, instant-acme, hickory-dns, rcgen and
 ring, zbus). There is no design document: `doc/` is the documentation for
 operators, and a change that they see, such as a setting, a command, a
 file that a run writes or a message that the docs quote, changes it in the
-same commit. `doc/troubleshooting.md` ends with "Known problems", the
-defects of the current version, which the README and other pages point to
-where a setting has one (`grep -rn known-problems README.md doc/`). A
-commit that fixes a listed problem removes its entry, and the pointers to
-it, in the same commit.
+same commit. `doc/reference.json` is made from the code and changes with
+it, as [The reference](#the-reference) says. `doc/troubleshooting.md` ends
+with "Known problems", the defects of the current version, which the
+README and other pages point to where a setting has one
+(`grep -rn known-problems README.md doc/`). A commit that fixes a listed
+problem removes its entry, and the pointers to it, in the same commit.
 
 ## Layout
 
@@ -58,16 +59,22 @@ it, in the same commit.
   `hooks.rs` reloads or restarts a unit through systemd's D-Bus API, if
   the unit is active, or runs a command. `error.rs` has the kinds of
   error, with the words that start their messages.
+- `reference.rs` and `reference_data.rs` are built in the tests alone, as
+  [The reference](#the-reference) says.
 - `examples/` holds what a package installs beside the binary: the units,
   `certforge.service` and `certforge.timer`, and the configuration,
-  `config.toml`, with most settings in comments. No test loads it.
+  `config.toml`, with most settings in comments. The tests of the
+  reference load it, and check each key that it names, in its comments
+  too.
 - `Dockerfile` builds a release for amd64 and arm64: the binary,
   cross-compiled on the build machine, its archives, and the `.deb` and
   Arch packages that `release/nfpm.yaml` describes, with the maintainer
   scripts of the `.deb` in `release/deb/`. It runs the tests again in the
-  release build, on the build machine's platform only. `release/publish.sh`
-  builds a release with it and publishes it, with the platforms that
-  `release/publish.conf` names.
+  release build, on the build machine's platform only, so its build stage
+  copies `doc/` and `examples/` too, which the tests of the reference
+  read, and `.dockerignore` lets in only what the Dockerfile copies.
+  `release/publish.sh` builds a release with it and publishes it, with the
+  platforms that `release/publish.conf` names.
 - `.github/workflows/ci.yml` runs the checks and the tests in the job
   `check`, and builds the release in the job `package`, as "Releases"
   says.
@@ -83,7 +90,9 @@ it, in the same commit.
   GitHub takes it for an HTML tag in prose and hides it. What only a
   reader on GitHub needs, such as where to find the version to put in its
   place, goes between the lines `<!-- github -->` and `<!-- /github -->`,
-  which the site leaves out.
+  which the site leaves out. `doc/reference.json` isn't written by hand:
+  the code makes it, as [The reference](#the-reference) says, and the site
+  shows the reference pages from it.
 
 ## Build and test
 
@@ -96,7 +105,8 @@ cargo run -- -c examples/config.toml config-check
 - `cargo test` needs Rust and nothing else: no network, no root and no
   systemd. It covers reading and checking the configuration (`config.rs`,
   with configurations written in the tests), TLSA records (`dns/tlsa.rs`),
-  keys (`keys.rs`), reading a certificate (`certs.rs`) and `--version`.
+  keys (`keys.rs`), reading a certificate (`certs.rs`), `--version`, and
+  the reference, against `doc/` and `examples/config.toml`.
   No test reaches an ACME server or a DNS server, or runs a renewal, a
   solver, a hook, `systemd-creds` or a change of a file's mode: a change to
   those is tried against the CA and the DNS server below.
@@ -109,6 +119,105 @@ cargo run -- -c examples/config.toml config-check
   CA: a configuration without one uses Let's Encrypt's production. Never
   run them against Let's Encrypt, its staging environment included, or a
   real DNS server.
+
+### The reference
+
+`doc/reference.json` describes the configuration file, the command line
+and the variables of the environment that certforge reads, for the
+reference pages of the docs on kivalin.dev. Three places make it:
+
+- `src/reference.rs` writes it, and its header describes the format, whose
+  version is `FORMAT`, and the headings that the page of the configuration
+  has. It knows nothing of certforge, which gives it what it has, and it
+  is built in the tests alone:
+  `#[cfg(test)] #[allow(dead_code)] mod reference;` in `main.rs`, with
+  clap's `env` feature among the dev-dependencies. `FORMAT` goes up when a
+  reader written for the format before would misread or refuse the file:
+  when a member changes what it means, goes away or stops being required,
+  and not when a member is added that an older reader can leave alone. The
+  site refuses a format that it doesn't know, so a release that raises
+  `FORMAT` is published only once the site reads it.
+- `src/reference_data.rs` gives it certforge's parts: the configuration,
+  the JSON Schema of the types of `config.rs`; the command line, from
+  `Cli::command()`, so the doc comments of `cli.rs` are the help that the
+  reference shows, as `--help` does; the environment, a list written by
+  hand of `RUST_LOG`, `NO_COLOR`, `SSL_CERT_FILE`, `SSL_CERT_DIR`,
+  `DBUS_SYSTEM_BUS_ADDRESS` and `PATH`, which certforge reads itself or
+  through its libraries; and the guides, the pages of `doc/` that explain
+  them, `configuration.md`, `configuration.md#the-command-line` and
+  `configuration.md#the-environment`.
+- The types of `config.rs` derive the schema with schemars, among the
+  dev-dependencies, under `cfg_attr(test, ...)`. The doc comment of a
+  field is the description of its setting on the site, written for an
+  operator, and serde's attributes give its name, its default and whether
+  it is required. `schemars(...)` adds what serde doesn't say: that a
+  list or a name can't be empty, that the port isn't 0, the default of
+  `key_mode` and `cert_mode`, which the code holds as numbers and the file
+  as strings, and the description of the tag `type`. The enums of a
+  setting with a default derive `Serialize` in the tests as well, which
+  schemars needs to write the default. `schemars(skip)` leaves out the key
+  types that the file takes and certforge can't use, `rsa2048` and
+  `rsa4096`, which the description of `key_type` names.
+
+`CERTFORGE_UPDATE_REFERENCE=1 cargo test reference` writes
+`doc/reference.json` again, and runs the other tests of `reference.rs` and
+`reference_data.rs` with it. The tests below, in `reference_data.rs`, tie
+the reference, `doc/configuration.md`, `keys.rs` and
+`examples/config.toml` together, and fail with what differs:
+
+- `describes_the_code_in_the_reference`: `doc/reference.json` is the
+  reference that the code makes, to the byte.
+- `has_a_heading_for_each_section_and_setting_in_the_guide`:
+  `doc/configuration.md` has a heading for each section and each setting
+  of the schema, and none for a name that the schema doesn't have, as the
+  header of `reference.rs` says.
+- `states_the_default_of_each_setting_in_the_guide`: under the heading of
+  each setting, `doc/configuration.md` states the default that the schema
+  has, as `Default: ` and the value in code, and no default for a setting
+  that has none.
+- `names_each_variable_of_the_environment_in_the_guide`:
+  `doc/configuration.md` names each variable of the list in code.
+- `has_the_page_and_the_heading_of_each_guide`: each guide is a page of
+  `doc/`, with a heading for its fragment, by the anchor that GitHub gives
+  it.
+- `takes_the_key_types_that_certforge_can_use_and_no_other`: the schema of
+  `key_type` has each type whose key `keys.rs` can make, read back and
+  take the public key of, and no other.
+- `takes_the_example_configuration`: certforge loads
+  `examples/config.toml`, and the schema takes it.
+- `names_only_what_the_schema_has_in_the_example`: each table and each key
+  that `examples/config.toml` sets, in its comments too, is one that the
+  schema has where the file puts it, and the schema takes its value. A
+  line of prose in a comment names nothing, unless it starts with a bare
+  key and `=`.
+
+The tests check a value against the schema with a small validator of
+their own, in `reference_data.rs`, which knows the keywords that the
+schema has and refuses a key that a table doesn't have, as a misspelled
+key would be, though certforge ignores it.
+`refuses_what_the_configuration_doesnt_take` checks that it refuses what
+it should, and `finds_the_keys_that_a_file_names_in_its_comments` how it
+reads the lines of the example.
+
+No test compares the descriptions of the schema with the prose of
+`doc/configuration.md`, the command line with "The command line" there, or
+the list of the environment with what the code and its libraries read:
+nothing finds a variable that certforge starts reading. What
+`config-check` refuses beyond a type, such as a name that refers to
+nothing, is in `config.rs` and not in the schema, whose descriptions say
+it. So, in the same commit:
+
+- a setting, its type, its default or its doc comment in `config.rs`
+  changes its section of `doc/configuration.md`, `examples/config.toml` if
+  it shows the setting, and `doc/reference.json`;
+- a key type that certforge comes to use loses its `schemars(skip)`, as
+  the test of the key types says when it fails, and changes the
+  description of `key_type`;
+- an option, a command or the doc comment of one in `cli.rs` changes "The
+  command line" in `doc/configuration.md`, and `doc/reference.json`;
+- a variable of the environment that certforge starts or stops reading,
+  itself or through a library, changes the list in `reference_data.rs`,
+  "The environment" in `doc/configuration.md`, and `doc/reference.json`.
 
 ### Trying it locally
 
