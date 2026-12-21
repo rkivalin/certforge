@@ -33,7 +33,9 @@ EOF
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src src
-RUN --mount=type=cache,target=/usr/local/cargo/registry,id=certforge-cargo-registry \
+# The platforms build at the same time, and cargo's lock on its registry is
+# outside of what BuildKit mounts, so each has a registry cache of its own.
+RUN --mount=type=cache,target=/usr/local/cargo/registry,id=certforge-cargo-registry-$TARGETARCH \
     --mount=type=cache,target=/src/target,id=certforge-target-$TARGETARCH <<EOF
 set -eu
 target=$( cat /target )
