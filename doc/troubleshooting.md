@@ -72,6 +72,7 @@ These are logged as the `error` of `certificate renewal failed`.
 | `ACME error: no Http01 challenge for *.example.com` | The CA doesn't offer that challenge for that domain: a wildcard needs DNS-01, and an address HTTP-01 or TLS-ALPN-01 ([Challenges](challenges.md)). |
 | `ACME error: API error: … (urn:ietf:params:acme:error:rateLimited)` | A [rate limit](#rate-limits) of the CA. Other kinds of error after `API error:` are the CA's refusals, which its words explain. |
 | `ACME error: HTTP request failure: …` | The CA can't be reached at [`directory_url`](configuration.md#acmedirectory_url). |
+| `solver error: HTTP-01 failed to bind any address: …`, `… TLS-ALPN-01 failed to bind any address: …` | The solver can listen on none of its [`listen`](configuration.md#solvernamelisten) addresses, for the reason after each. `Address already in use` is another program on the port, such as a web server: use a [`webroot`](challenges.md#a-web-servers-directory), or have a proxy pass the challenges on to another port ([A server of its own](challenges.md#a-server-of-its-own)). The CA wasn't asked to check a challenge. |
 | `key error: RSA key generation not yet supported; use ecdsa-p256 or ecdsa-p384` | An RSA [`key_type`](configuration.md#certificatekey_type) ([Known problems](#known-problems)). |
 | `… to support truncated HMACs with TSIG` | The DNS server refused the TSIG signature: the name, the secret or the algorithm of the key differs from the server's, which BIND logs as `tsig verify failure`. The message speaks of truncated HMACs whatever the cause. |
 | `… update REFUSED by server (check TSIG key name, secret, and update-policy/allow-update in zone config)` | The server took the key, but its policy doesn't let the key change that name and type ([Dynamic updates and their keys](challenges.md#dynamic-updates-and-their-keys)). |
@@ -93,8 +94,9 @@ When a challenge fails, look at the challenge:
 - **HTTP-01**: the CA didn't reach certforge's answer on port 80 of every
   address of the name. A firewall, an `AAAA` record that points at another
   host, a web server that doesn't serve the [`webroot`](configuration.md#solvernamewebroot),
-  or a solver that couldn't bind its address, which it logs as a warning,
-  `failed to bind address` ([Known problems](#known-problems)).
+  or a solver that could bind only some of its addresses, and not the one
+  that the CA reached: it logs `failed to bind address`, a warning, for each
+  that it couldn't.
 - **TLS-ALPN-01**: the CA didn't reach certforge's answer on port 443 of
   every address of the name. The causes are those of HTTP-01, or a proxy on
   port 443 that answers the connection itself rather than pass it on
@@ -216,11 +218,6 @@ fixes it.
 - **RSA keys.** `config-check` takes `key_type = "rsa2048"` and
   `"rsa4096"`, but the renewal fails with `RSA key generation not yet
   supported`. Use `ecdsa-p256` or `ecdsa-p384`.
-- **A solver that binds no address.** When an HTTP-01 or TLS-ALPN-01
-  solver can bind none of its `listen` addresses, as when a web server
-  holds port 80, it only logs `failed to bind address`, and the order fails
-  later as `order became invalid`. Keep the port free while certforge
-  runs, or use a `webroot`.
 - **Dry runs.** `--dry-run` with `renew` or `issue` can still register an
   ACME account when there is none, and write the state file, with what it
   holds already. Use `status` and `config-check` to see what a run would

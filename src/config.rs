@@ -253,7 +253,7 @@ pub enum SolverConfig {
         /// `["[::]:80", "[::]:8080"]`. An address needs its port, and the CA
         /// connects to port 80. certforge serves on each address that it can
         /// bind, and logs a warning for the others: when it can bind none, the
-        /// order fails. One of `listen` and `webroot` is required, and not
+        /// renewal fails. One of `listen` and `webroot` is required, and not
         /// both.
         listen: Option<OneOrMany<SocketAddr>>,
         /// A directory that a web server serves at port 80 of the domains of
@@ -273,7 +273,7 @@ pub enum SolverConfig {
         /// `["[::]:443", "[::]:8443"]`. An address needs its port, and the CA
         /// connects to port 443. certforge serves on each address that it can
         /// bind, and logs a warning for the others: when it can bind none, the
-        /// order fails.
+        /// renewal fails.
         listen: OneOrMany<SocketAddr>,
     },
 }

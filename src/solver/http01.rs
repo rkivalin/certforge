@@ -38,7 +38,7 @@ impl Http01StandaloneSolver {
     }
 
     async fn ensure_server_running(&self) -> Result<()> {
-        let _ = self._server_handle.get_or_try_init(|| async {
+        self._server_handle.get_or_try_init(|| async {
             // Try binding all addresses, succeed if at least one works
             let mut listeners = Vec::new();
             let mut errors = Vec::new();
@@ -57,8 +57,8 @@ impl Http01StandaloneSolver {
             }
 
             if listeners.is_empty() {
-                return Err(Error::Config(format!(
-                    "HTTP-01 solver: failed to bind any address: {}",
+                return Err(Error::Solver(format!(
+                    "HTTP-01 failed to bind any address: {}",
                     errors.join(", ")
                 )));
             }
@@ -104,7 +104,7 @@ impl Http01StandaloneSolver {
             notified.await;
 
             Ok::<_, Error>(handle)
-        }).await;
+        }).await?;
         Ok(())
     }
 }

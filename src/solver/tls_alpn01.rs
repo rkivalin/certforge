@@ -40,7 +40,7 @@ impl TlsAlpn01Solver {
     }
 
     async fn ensure_server_running(&self) -> Result<()> {
-        let _ = self._server_handle.get_or_try_init(|| async {
+        self._server_handle.get_or_try_init(|| async {
             let mut listeners = Vec::new();
             let mut errors = Vec::new();
 
@@ -58,8 +58,8 @@ impl TlsAlpn01Solver {
             }
 
             if listeners.is_empty() {
-                return Err(Error::Config(format!(
-                    "TLS-ALPN-01 solver: failed to bind any address: {}",
+                return Err(Error::Solver(format!(
+                    "TLS-ALPN-01 failed to bind any address: {}",
                     errors.join(", ")
                 )));
             }
@@ -107,7 +107,7 @@ impl TlsAlpn01Solver {
             notified.await;
 
             Ok::<_, Error>(handle)
-        }).await;
+        }).await?;
         Ok(())
     }
 }
@@ -307,7 +307,7 @@ pub mod tests {
         }
     }
 
-    fn challenge(identifier: &str) -> ChallengeInfo {
+    pub fn challenge(identifier: &str) -> ChallengeInfo {
         ChallengeInfo {
             identifier: identifier.into(),
             token: "token".into(),

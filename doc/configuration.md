@@ -202,7 +202,8 @@ With `type = "http-01"` or `type = "tls-alpn-01"`:
 The address and the port that certforge serves the challenges on while it
 runs, as `"[::]:80"`, or a list of them, as `["[::]:80", "[::]:8080"]`.
 An address needs its port. certforge serves on each address that it can
-bind, and logs a warning for the others.
+bind, and logs a warning for the others. When it can bind none, the
+renewal fails.
 
 - With `http-01`, it serves HTTP, and the CA connects to port 80. One of
   `listen` and [`webroot`](#solvernamewebroot) is required, and not both.

@@ -663,7 +663,7 @@
                       "type": "array"
                     }
                   ],
-                  "description": "The address and the port that certforge serves the challenges on, over HTTP, while it runs, as `\"[::]:80\"`, or a list of them, as `[\"[::]:80\", \"[::]:8080\"]`. An address needs its port, and the CA connects to port 80. certforge serves on each address that it can bind, and logs a warning for the others: when it can bind none, the order fails. One of `listen` and `webroot` is required, and not both."
+                  "description": "The address and the port that certforge serves the challenges on, over HTTP, while it runs, as `\"[::]:80\"`, or a list of them, as `[\"[::]:80\", \"[::]:8080\"]`. An address needs its port, and the CA connects to port 80. certforge serves on each address that it can bind, and logs a warning for the others: when it can bind none, the renewal fails. One of `listen` and `webroot` is required, and not both."
                 },
                 "type": {
                   "const": "http-01",
@@ -696,7 +696,7 @@
                       "type": "array"
                     }
                   ],
-                  "description": "The address and the port that certforge serves the challenges on, over TLS, while it runs, as `\"[::]:443\"`, or a list of them, as `[\"[::]:443\", \"[::]:8443\"]`. An address needs its port, and the CA connects to port 443. certforge serves on each address that it can bind, and logs a warning for the others: when it can bind none, the order fails."
+                  "description": "The address and the port that certforge serves the challenges on, over TLS, while it runs, as `\"[::]:443\"`, or a list of them, as `[\"[::]:443\", \"[::]:8443\"]`. An address needs its port, and the CA connects to port 443. certforge serves on each address that it can bind, and logs a warning for the others: when it can bind none, the renewal fails."
                 },
                 "type": {
                   "const": "tls-alpn-01",

@@ -231,8 +231,9 @@ listen = ["[::]:80", "[::]:8080"]
 
 certforge serves on each address that it can bind: on port 8080 behind a
 running proxy, and on port 80 too on a new host whose proxy doesn't run
-yet. When it can't bind any, the challenge fails
-([Known problems](troubleshooting.md#known-problems)).
+yet. When it can't bind any, the certificate fails before the CA checks
+its challenges, with an error that says why for each address
+([Troubleshooting](troubleshooting.md#issuing-a-certificate)).
 
 ### A web server's directory
 
