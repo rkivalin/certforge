@@ -87,7 +87,8 @@ DNS clients, or for records of different forms.
 have written it and its key, and before its hooks run, which reload the
 services. A failure to publish is logged as an error,
 `failed to publish DANE TLSA records`, and the renewal goes on: the hooks
-still run. A renewal that isn't due publishes nothing.
+still run, and the run ends with the status 1. A renewal that isn't due
+publishes nothing.
 
 `certforge dane-publish` publishes the records of the certificates as their
 files have them, for a record that failed, or one that was changed by
@@ -156,8 +157,8 @@ Certificate: mail
 A name says `OK` when its records include the expected one, `MISSING` when
 it has none, `MISMATCH` when none of its records is the expected one, with
 both, and `ERROR` when the query failed. `dane-check` exits with the status
-1 unless every name is `OK`, so a timer of its own or a monitoring system
-can run it.
+1 unless every name is `OK`, and when the certificate has no file yet, so a
+timer of its own or a monitoring system can run it.
 
 `dane-check` asks the primary, and with the key of certforge, so it sees
 what certforge wrote, but not what a client sees. From another machine,

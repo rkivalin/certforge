@@ -19,17 +19,21 @@ certforge::renew: certificate renewal failed name=mail error=ACME error: API err
 ```
 
 A message of several lines is an entry for each line, all with the same
-priority. The `Error: …` that a run ends with when it can't start has the
-priority `err` too. Anywhere else, such as on a terminal or in a file, a
-line of the log starts with the time and the level instead:
+priority. The `Error: …` that a run ends with, when it can't start or when
+something in it failed, has the priority `err` too. Anywhere else, such as
+on a terminal or in a file, a line of the log starts with the time and the
+level instead:
 
 ```
 2026-01-15T03:12:45.608277Z ERROR certforge::renew: certificate renewal failed name=mail error=ACME error: API error: too many certificates (urn:ietf:params:acme:error:rateLimited)
 ```
 
 A renewal that fails is logged at `error` as `certificate renewal failed`,
-with the name of the certificate and, after `error=`, why. To see each step
-of a renewal, issue the certificate by hand with `--verbose`:
+with the name of the certificate and, after `error=`, why. The run then goes
+on, and ends with an `Error:` that names all that failed, such as `2 failed:
+the renewal of mail, the hook reload-nginx`, and the status 1 ([When a
+renewal fails](production.md#when-a-renewal-fails)). To see each step of a
+renewal, issue the certificate by hand with `--verbose`:
 
 ```sh
 sudo certforge --verbose issue --name mail
@@ -59,8 +63,7 @@ refers to ([Configuration](configuration.md)).
 
 ## Issuing a certificate
 
-These are logged as the `error` of `certificate renewal failed`, or
-printed by `issue`.
+These are logged as the `error` of `certificate renewal failed`.
 
 | The error says | What it means |
 | -------------- | ------------- |
@@ -138,8 +141,8 @@ starting the key rotation over` and makes another.
 
 ## Hooks
 
-A hook that fails is logged at `error` as `hook failed`, and the others
-run all the same.
+A hook that fails is logged at `error` as `hook failed`, the others run all
+the same, and the run ends with the status 1.
 
 | The error says | What it means |
 | -------------- | ------------- |

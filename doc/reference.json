@@ -88,7 +88,7 @@
         "name": "dane-publish"
       },
       {
-        "about": "Check the TLSA records that the DNS server has, and exit with 1 when one is missing or differs",
+        "about": "Check the TLSA records that the DNS server has, and exit with 1 when one is missing or differs, or its certificate has no file",
         "arguments": [
           {
             "help": "Check only those of the certificate of this name",

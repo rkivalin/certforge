@@ -36,6 +36,10 @@ pub enum Error {
     #[error("state error: {0}")]
     State(String),
 
+    /// What failed in a run that went on to its end.
+    #[error("{} failed: {}", .0.len(), .0.join(", "))]
+    Failed(Vec<String>),
+
     #[error(transparent)]
     Io(#[from] std::io::Error),
 

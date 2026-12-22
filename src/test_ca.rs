@@ -1,6 +1,7 @@
 //! A certificate authority in memory, for the tests: an HTTP client that
 //! answers the requests of ACME itself and sends nothing.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -19,7 +20,7 @@ use x509_parser::prelude::{FromDer, X509CertificationRequest};
 const URL: &str = "https://ca.test";
 
 /// A CA that takes every account and issues each certificate that it is asked
-/// for without looking at a challenge.
+/// for without looking at a challenge, unless it was told to refuse.
 #[derive(Clone, Default)]
 pub struct TestCa(Arc<Mutex<Inner>>);
 
@@ -27,6 +28,7 @@ pub struct TestCa(Arc<Mutex<Inner>>);
 struct Inner {
     /// How many more requests get no answer.
     unreachable: usize,
+    refused: HashSet<String>,
     accounts: usize,
     orders: Vec<Order>,
 }
@@ -47,12 +49,17 @@ impl TestCa {
         self.0.lock().unwrap().unreachable = requests;
     }
 
+    /// Has the CA refuse the orders with this name.
+    pub fn refuse(&self, name: &str) {
+        self.0.lock().unwrap().refused.insert(name.to_owned());
+    }
+
     /// How many accounts were registered.
     pub fn accounts(&self) -> usize {
         self.0.lock().unwrap().accounts
     }
 
-    /// The names of each order that was placed.
+    /// The names of each order that was placed and not refused.
     pub fn orders(&self) -> Vec<Vec<String>> {
         let inner = self.0.lock().unwrap();
         inner.orders.iter().map(|each| each.names.clone()).collect()
@@ -90,6 +97,14 @@ impl TestCa {
                     .iter()
                     .map(|each| each["value"].as_str().unwrap().to_owned())
                     .collect();
+                if let Some(name) = names.iter().find(|name| inner.refused.contains(*name)) {
+                    let problem = json!({
+                        "type": "urn:ietf:params:acme:error:rejectedIdentifier",
+                        "detail": format!("no certificate for {name}"),
+                    });
+                    let response = response.status(StatusCode::FORBIDDEN);
+                    return response.body(problem.to_string()).unwrap();
+                }
                 inner.orders.push(Order {
                     names,
                     certificate: None,

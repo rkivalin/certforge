@@ -32,7 +32,8 @@ problem removes its entry, and the pointers to it, in the same commit.
   `config-check`, `dane-publish`, `dane-check` and `account` are there,
   and `renew` and `issue`, which is a forced renewal of one certificate,
   are in `renew.rs`. There is no library crate: the tests are unit tests
-  in the modules, but for `tests/logging.rs`, which runs the binary.
+  in the modules, but for `tests/logging.rs` and `tests/exit_status.rs`,
+  which run the binary.
 - `logging.rs` writes the log, to the standard output, and the error that
   ends a run, to the standard error. When `JOURNAL_STREAM` names the stream
   by its device and inode, as systemd does for a service, each line starts
@@ -51,10 +52,11 @@ problem removes its entry, and the pointers to it, in the same commit.
   instant-acme and keeps the account, answers the challenges with the
   solvers of `solver/`, and then writes the certificate and the key
   (`files.rs`) with their modes and owners (`permissions.rs`), publishes
-  the TLSA records (`dane.rs`) and runs the hooks (`hooks.rs`). `state.rs`
-  keeps a key rotation, whose records are still to be published or wait for
-  the TTL of the old ones, in `state.json` in the state directory, with its
-  key in `pending/`, until the certificate is issued.
+  the TLSA records (`dane.rs`) and runs the hooks (`hooks.rs`). What fails
+  doesn't stop the rest, and the run ends with an error that names it all.
+  `state.rs` keeps a key rotation, whose records are still to be published
+  or wait for the TTL of the old ones, in `state.json` in the state
+  directory, with its key in `pending/`, until the certificate is issued.
 - `solver/` has a file for each challenge: `dns01.rs` adds and removes the
   TXT record, `http01.rs` serves the token from a server of its own or
   writes it under a webroot, and `tls_alpn01.rs` answers on TLS.

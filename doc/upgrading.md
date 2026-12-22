@@ -85,6 +85,18 @@ Newest first.
   directory instead. Replace a hard link to one with a symbolic link, and
   an access control list on one with a default list on its directory, which
   new files get.
+- **`renew` and `issue` exit with the status 1 when something failed**: a
+  renewal, the TLSA records of a renewed certificate, or a hook. 0.x exited
+  with 0 as long as the run could start. `certforge.service` now ends as
+  failed, so monitoring of failed units and an `OnFailure=` start to fire,
+  and a script that takes any status but 0 for a run that didn't start needs
+  a look ([When a renewal
+  fails](production.md#when-a-renewal-fails)). Run `sudo systemctl start
+  certforge` after the upgrade, and correct what `systemctl status certforge`
+  shows, such as a hook for a service that isn't there any more, which 0.x
+  only logged.
+- **`dane-check` exits with the status 1 for a certificate that has no
+  file**, whose records it can't check. 0.x passed over it.
 - **A key that certforge doesn't know is refused.** 0.x ignored a misspelled
   setting, or one in the wrong table, such as a `default_solver` below
   `[acme]` or a `propagation_delay` in an `http-01` solver. Now every

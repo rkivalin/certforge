@@ -252,6 +252,7 @@ async fn dane_check(config: &config::Config, name_filter: Option<&str>) -> anyho
                 Ok(cert_info) => dane::compute_tlsa_records(cert_info, dane_config)?,
                 Err(_) => {
                     println!("  Certificate not found, cannot compute expected TLSA records");
+                    all_ok = false;
                     continue;
                 }
             };

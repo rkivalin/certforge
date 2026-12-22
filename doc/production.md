@@ -218,7 +218,10 @@ and certforge waits for it to exit. It gets no word of which certificate
 was renewed, other than its arguments.
 
 A hook that fails is logged, at `error`, and the other hooks run all the
-same. `--dry-run` runs no hook, and logs what it would run.
+same, but the run ends with the status 1 ([When a renewal
+fails](#when-a-renewal-fails)). The next run doesn't try the hook again, as
+the certificate is renewed. `--dry-run` runs no hook, and logs what it would
+run.
 
 ## When a renewal fails
 
@@ -228,10 +231,27 @@ A certificate that fails to renew is logged at `error`, as
 CA issues the certificate leaves the certificate and the key as they were.
 The other certificates go on, and the next run tries it again.
 
-`renew` exits with the status 0 all the same, so the service doesn't count
-as failed and `OnFailure=` doesn't fire. A run fails only when it can't
-start: a configuration that certforge refuses, an account that it can
-neither load nor register. Watch the certificates themselves:
+Once it has tried every certificate, `renew` exits with the status 1 if
+anything failed, and so does `issue`: a renewal, the TLSA records of a
+certificate that was renewed, or a hook. The error that ends the run says
+how many failed and names them:
+
+```
+Error: 2 failed: the renewal of mail, the hook reload-nginx
+```
+
+`certforge.service` then ends as failed, `systemctl status certforge` and
+`systemctl --failed` show it, and an `OnFailure=` of the service fires. It
+counts as failed until the next run that goes well. A run also fails when
+it can't start: a configuration that certforge refuses, an account that it
+can neither load nor register. Nothing due is no failure, and neither is a
+key rotation that waits for its TLSA records.
+
+TLSA records and hooks that failed aren't tried again by the next run,
+which finds the certificate renewed and ends well: publish the records
+with `certforge dane-publish`, and reload the service by hand.
+
+To notice more than the service does:
 
 - `journalctl -u certforge -p err` lists what went wrong, and a monitoring
   system that reads the journal can alert on it.
@@ -241,7 +261,7 @@ neither load nor register. Watch the certificates themselves:
 - A check from the outside on the certificate that a service presents,
   and on its expiry, covers a hook that didn't reload the service too.
 - `certforge dane-check` exits with the status 1 when a TLSA record is
-  missing or wrong ([Checking the records](dane.md#checking-the-records)).
+  missing or wrong, or its certificate isn't there ([Checking the records](dane.md#checking-the-records)).
 
 ## Backups
 

@@ -73,6 +73,12 @@ fn solver_challenge_type(config: &Config, solver_name: &str) -> Result<Challenge
     }
 }
 
+/// Renews the certificates that are due, or with `force` all of them, and runs
+/// their hooks, only for the certificate `name_filter` if it is set.
+///
+/// What fails is logged, and the rest goes on. At the end of the run, any
+/// failure is an [`Error::Failed`]: a renewal, the TLSA records of a renewed
+/// certificate, or a hook.
 pub async fn run(
     config: &Config,
     state_dir: &Path,
@@ -103,6 +109,7 @@ async fn run_at(
     let mut state = State::load(state_dir)?;
     let mut state_dirty = false;
     let mut pending_hooks: Vec<String> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
 
     // Ensure file permissions on existing files before renewal
     for cert_config in &config.certificates {
@@ -136,14 +143,15 @@ async fn run_at(
         )
         .await
         {
-            Ok(renewed) => {
-                if renewed {
-                    tracing::info!(name = %cert_config.name, "certificate renewed successfully");
-                    state_dirty = true;
-                    pending_hooks.extend(cert_config.hooks.iter().cloned());
-                }
+            Ok(None) => {}
+            Ok(Some(failed)) => {
+                tracing::info!(name = %cert_config.name, "certificate renewed successfully");
+                state_dirty = true;
+                pending_hooks.extend(cert_config.hooks.iter().cloned());
+                failures.extend(failed);
             }
             Err(e) => {
+                failures.push(format!("the renewal of {}", cert_config.name));
                 tracing::error!(name = %cert_config.name, error = %e, "certificate renewal failed");
             }
         }
@@ -159,7 +167,8 @@ async fn run_at(
             let results = hooks::run_hooks(std::slice::from_ref(&named_hook.hook), dry_run).await;
             for result in &results {
                 if let Err(e) = result {
-                    tracing::warn!(hook = %named_hook.name, error = %e, "named hook failed (non-fatal)");
+                    failures.push(format!("the hook {}", named_hook.name));
+                    tracing::warn!(hook = %named_hook.name, error = %e, "named hook failed");
                 }
             }
         }
@@ -168,9 +177,16 @@ async fn run_at(
     if state_dirty {
         state.save(state_dir)?;
     }
-    Ok(())
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::Failed(failures))
+    }
 }
 
+/// Renews a certificate if it is due, or with `force` whether or not it is.
+/// Returns `None` when it wasn't renewed, and otherwise what failed after its
+/// files were written.
 async fn renew_certificate(
     config: &Config,
     acme: &AcmeClient,
@@ -179,7 +195,7 @@ async fn renew_certificate(
     state_dir: &Path,
     force: bool,
     dry_run: bool,
-) -> Result<bool> {
+) -> Result<Option<Vec<String>>> {
     // Check pending key rotation
     if let Some(pending) = state.pending_rotations.get(&cert_config.name) {
         if pending.published_at.is_none() {
@@ -188,7 +204,7 @@ async fn renew_certificate(
             tracing::info!(name = %cert_config.name, "pending key rotation TTL expired, completing renewal");
         } else {
             tracing::info!(name = %cert_config.name, "pending key rotation, waiting for TTL expiry");
-            return Ok(false);
+            return Ok(None);
         }
     }
 
@@ -197,7 +213,7 @@ async fn renew_certificate(
         let days = cert.days_until_expiry();
         if !cert.expires_within_days(cert_config.renew_before_days) {
             tracing::info!(name = %cert_config.name, days_remaining = days, "certificate does not need renewal");
-            return Ok(false);
+            return Ok(None);
         }
         tracing::info!(name = %cert_config.name, days_remaining = days, "certificate expiring soon, renewing");
     }
@@ -229,12 +245,12 @@ async fn renew_certificate(
     let key_result = determine_key(config, cert_config, state, state_dir, dry_run).await?;
     let key_result = match key_result {
         Some(k) => k,
-        None => return Ok(false), // Pre-publication deferred
+        None => return Ok(None), // Pre-publication deferred
     };
 
     if dry_run {
         tracing::info!(name = %cert_config.name, "dry-run: would issue certificate");
-        return Ok(true);
+        return Ok(Some(Vec::new()));
     }
 
     // Generate CSR
@@ -324,6 +340,8 @@ async fn renew_certificate(
     put_in_place(key, cert, cert_config)?;
     finish_rotation(state, state_dir, &cert_config.name);
 
+    let mut failures = Vec::new();
+
     // Publish DANE TLSA records (non-fatal: don't block hooks if DANE fails)
     if !cert_config.dane.is_empty() {
         match CertInfo::from_pem(&cert_pem) {
@@ -338,11 +356,17 @@ async fn renew_certificate(
                     }
                     .await
                     {
+                        failures.push(format!(
+                            "the TLSA records of {} at {}",
+                            cert_config.name,
+                            dane_config.names.join(" and ")
+                        ));
                         tracing::error!(name = %cert_config.name, error = %e, "failed to publish DANE TLSA records");
                     }
                 }
             }
             Err(e) => {
+                failures.push(format!("the TLSA records of {}", cert_config.name));
                 tracing::error!(name = %cert_config.name, error = %e, "failed to parse certificate for DANE");
             }
         }
@@ -353,12 +377,13 @@ async fn renew_certificate(
         let hook_results = hooks::run_hooks(&cert_config.inline_hooks, dry_run).await;
         for result in &hook_results {
             if let Err(e) = result {
-                tracing::warn!(error = %e, "inline hook failed (non-fatal)");
+                failures.push(format!("an inline hook of {}", cert_config.name));
+                tracing::warn!(name = %cert_config.name, error = %e, "inline hook failed");
             }
         }
     }
 
-    Ok(true)
+    Ok(Some(failures))
 }
 
 /// Key determination result.
@@ -918,6 +943,86 @@ pre_publish = true
         issue(&ca, &config(directory.path(), &changed), directory.path()).await;
         assert_ne!(fs::read(&key).unwrap(), first);
         assert_eq!(spki_of_key(&key), spki_of_cert(&cert));
+    }
+
+    /// The configuration of the certificate `name`, for `name.example.com`,
+    /// with `settings`.
+    fn certificate_table(name: &str, settings: &str) -> String {
+        format!("{}{settings}", MAIL.replace("mail", name))
+    }
+
+    /// Runs `renew` at `ca`, and returns the error that ends it.
+    async fn renew(ca: &TestCa, config: &Config, directory: &Path) -> Option<String> {
+        let state = directory.join("state");
+        run_at(&|| ca.builder(), config, &state, None, false, false)
+            .await
+            .err()
+            .map(|error| error.to_string())
+    }
+
+    #[tokio::test]
+    async fn fails_at_the_end_when_a_certificate_failed() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let ca = TestCa::default();
+        ca.refuse("one.example.com");
+        let tables = ["one", "two"].map(|name| certificate_table(name, ""));
+        let config = config(directory, &tables.concat());
+
+        let error = renew(&ca, &config, directory).await;
+        assert_eq!(error.as_deref(), Some("1 failed: the renewal of one"));
+        assert!(!directory.join("one.pem").exists());
+        assert!(
+            directory.join("two.pem").exists(),
+            "the certificate after the one that failed is renewed"
+        );
+
+        fs::remove_file(directory.join("two.pem")).unwrap();
+        ca.refuse("two.example.com");
+        let error = renew(&ca, &config, directory).await;
+        let both = "2 failed: the renewal of one, the renewal of two";
+        assert_eq!(error.as_deref(), Some(both));
+    }
+
+    #[tokio::test]
+    async fn fails_at_the_end_when_a_hook_or_the_tlsa_records_failed() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let hook = |command: &str| format!("type = \"command\"\ncommand = [\"{command}\"]\n");
+        let hooks = format!(
+            "[[hook]]\nname = \"bad\"\n{}[[hook]]\nname = \"good\"\n{}",
+            hook("false"),
+            hook("true")
+        );
+        // The TSIG key is missing, so nothing connects to the server.
+        let dns = "[dns.main]\nserver = \"127.0.0.1\"\nzone = \"example.com\"\n\
+             tsig_key_path = \"DIR/none\"\ntsig_key_name = \"certforge.\"\n";
+        let failing = format!(
+            "hooks = [\"bad\", \"good\"]\n\
+             [[certificate.dane]]\ndns = \"main\"\nnames = [\"_25._tcp.one.example.com\"]\n\
+             [[certificate.hook]]\n{}[[certificate.hook]]\n{}",
+            hook("true"),
+            hook("false")
+        );
+        let one = certificate_table("one", &failing);
+        let two = certificate_table("two", "hooks = [\"good\"]\n");
+        let config = config(directory, &format!("{hooks}{dns}{one}{two}"));
+        let ca = TestCa::default();
+
+        let error = renew(&ca, &config, directory).await;
+        assert_eq!(
+            error.as_deref(),
+            Some(
+                "3 failed: the TLSA records of one at _25._tcp.one.example.com, \
+                 an inline hook of one, the hook bad"
+            )
+        );
+        assert!(directory.join("state/state.json").exists());
+        assert_eq!(
+            renew(&ca, &config, directory).await,
+            None,
+            "nothing is due, so nothing fails"
+        );
     }
 
     #[tokio::test]

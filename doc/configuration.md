@@ -514,7 +514,7 @@ The commands:
   certificates as their files have them ([DANE](dane.md)).
 - `dane-check [--name NAME]`: compares the TLSA records that the DNS
   server has with those of the certificates, and exits with the status 1
-  when one is missing or differs ([Checking the
+  when one is missing or differs, or its certificate has no file ([Checking the
   records](dane.md#checking-the-records)).
 - `config-check`: checks the configuration and prints a line for each
   certificate.
@@ -525,11 +525,13 @@ The commands:
   deletes its file.
 
 `--name` with a name that no certificate has is not an error: the command
-finds no certificate to work on. certforge exits with the status 0 when a
-run went through, even if a certificate wasn't renewed ([When a renewal
-fails](production.md#when-a-renewal-fails)), and with another one when it
-couldn't start: a configuration that it refuses, an account that it can
-neither load nor register.
+finds no certificate to work on. certforge exits with the status 0 when all
+went well, which includes a certificate that isn't due, and with 1 when
+something failed: a renewal, its TLSA records or a hook, once `renew` has
+tried every certificate ([When a renewal
+fails](production.md#when-a-renewal-fails)), a configuration that it
+refuses, or an account that it can neither load nor register. A command
+line that it doesn't understand is a 2.
 
 ## The environment
 

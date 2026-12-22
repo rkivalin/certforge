@@ -50,7 +50,9 @@ pub enum Command {
     /// trigger
     ///
     /// A certificate is due when its file is missing or can't be read, or when
-    /// it expires within its `renew_before_days`.
+    /// it expires within its `renew_before_days`. After trying each of them, it
+    /// exits with 1 when a renewal, the TLSA records of a renewed certificate or
+    /// a hook failed.
     Renew {
         /// Renew only the certificate of this name
         #[arg(long)]
@@ -85,7 +87,7 @@ pub enum Command {
     },
 
     /// Check the TLSA records that the DNS server has, and exit with 1 when
-    /// one is missing or differs
+    /// one is missing or differs, or its certificate has no file
     DaneCheck {
         /// Check only those of the certificate of this name
         #[arg(long)]
