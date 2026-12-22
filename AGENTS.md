@@ -75,7 +75,8 @@ problem removes its entry, and the pointers to it, in the same commit.
 - `reference.rs` and `reference_data.rs` are built in the tests alone, as
   [The reference](#the-reference) says, and so is `test_ca.rs`, a CA in
   memory that answers instant-acme's requests in the tests of `acme.rs` and
-  `renew.rs`: it issues certificates and checks no challenge.
+  `renew.rs`: it issues certificates, and checks an HTTP-01 or TLS-ALPN-01
+  challenge where a test names the address of the solver.
 - `examples/` holds what a package installs beside the binary: the units,
   `certforge.service` and `certforge.timer`, and the configuration,
   `config.toml`, with most settings in comments. The tests of the
@@ -123,14 +124,15 @@ cargo run -- -c examples/config.toml config-check
   with configurations written in the tests), TLSA records (`dns/tlsa.rs`),
   keys (`keys.rs`), reading a certificate (`certs.rs`), writing the files
   of a run (`files.rs`, `renew.rs`), loading or making an account
-  (`acme.rs`), runs of `renew` and `issue` at a CA in memory (`renew.rs`),
+  (`acme.rs`), runs of `renew` and `issue` at a CA in memory, which checks
+  the challenges of a solver that listens on loopback (`renew.rs`),
   the form of the log (`logging.rs`, and `tests/logging.rs` with files in
   place of the journal's stream), the TLS-ALPN-01 solver
   (`solver/tls_alpn01.rs`, with handshakes on loopback), the dynamic
   updates that are sent (`dns/update.rs`, to a listener on loopback that
   takes any), the key that a key rotation keeps between runs (`renew.rs`),
   `--version`, and the reference, against `doc/` and `examples/config.toml`.
-  No test reaches an ACME server or a DNS server, has a CA check a
+  No test reaches an ACME server or a DNS server, has a CA check a DNS-01
   challenge, runs a hook or `systemd-creds`, which is a program that fails
   in the tests: a change to those is tried against the CA and the DNS
   server below.

@@ -1,8 +1,9 @@
 //! A certificate authority in memory, for the tests: an HTTP client that
 //! answers the requests of ACME itself and sends nothing.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
@@ -15,12 +16,17 @@ use hyper::{Request, Response, StatusCode};
 use instant_acme::{Account, AccountBuilder, BodyWrapper, BytesResponse, HttpClient};
 use rcgen::{CertificateParams, KeyPair, PublicKeyData, SignatureAlgorithm};
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use x509_parser::prelude::{FromDer, X509CertificationRequest};
+
+use crate::solver::tls_alpn01::tests::handshake;
 
 const URL: &str = "https://ca.test";
 
 /// A CA that takes every account and issues each certificate that it is asked
-/// for without looking at a challenge, unless it was told to refuse.
+/// for, unless it was told to refuse, once the challenges are set ready. It
+/// checks only those that it was told to check.
 #[derive(Clone, Default)]
 pub struct TestCa(Arc<Mutex<Inner>>);
 
@@ -29,13 +35,20 @@ struct Inner {
     /// How many more requests get no answer.
     unreachable: usize,
     refused: HashSet<String>,
+    /// Where to check the challenges, by their type.
+    checked: HashMap<String, SocketAddr>,
     accounts: usize,
     orders: Vec<Order>,
 }
 
 struct Order {
-    names: Vec<String>,
+    authorizations: Vec<Authorization>,
     certificate: Option<String>,
+}
+
+struct Authorization {
+    name: String,
+    status: &'static str,
 }
 
 impl TestCa {
@@ -54,6 +67,14 @@ impl TestCa {
         self.0.lock().unwrap().refused.insert(name.to_owned());
     }
 
+    /// Has the CA check the challenges of a type, `http-01` or `tls-alpn-01`,
+    /// at `address`, whatever the name to validate. Those of the types that it
+    /// isn't told to check pass.
+    pub fn check(&self, challenge_type: &str, address: SocketAddr) {
+        let checked = &mut self.0.lock().unwrap().checked;
+        checked.insert(challenge_type.to_owned(), address);
+    }
+
     /// How many accounts were registered.
     pub fn accounts(&self) -> usize {
         self.0.lock().unwrap().accounts
@@ -62,12 +83,37 @@ impl TestCa {
     /// The names of each order that was placed and not refused.
     pub fn orders(&self) -> Vec<Vec<String>> {
         let inner = self.0.lock().unwrap();
-        inner.orders.iter().map(|each| each.names.clone()).collect()
+        inner.orders.iter().map(Order::names).collect()
     }
 
     /// The builder of an account that asks this CA.
     pub fn builder(&self) -> Result<AccountBuilder, instant_acme::Error> {
         Ok(Account::builder_with_http(Box::new(self.clone())))
+    }
+
+    /// Validates the authorization of a challenge that is set ready, at
+    /// `/challenge/<order>/<authorization>/<type>`.
+    async fn validate(&self, challenge: &str) {
+        let parts: Vec<&str> = challenge.split('/').collect();
+        let [order, which, challenge_type] = parts[2..] else {
+            panic!("the CA has no {challenge}");
+        };
+        let (order, which): (usize, usize) = (order.parse().unwrap(), which.parse().unwrap());
+        let (name, address) = {
+            let inner = self.0.lock().unwrap();
+            let name = inner.orders[order].authorizations[which].name.clone();
+            (name, inner.checked.get(challenge_type).copied())
+        };
+        let passed = match (address, challenge_type) {
+            (None, _) => true,
+            (Some(address), "http-01") => serves(address, &name, &token(order, which)).await,
+            (Some(address), "tls-alpn-01") => handshake(address, Some(&name), &[b"acme-tls/1"])
+                .await
+                .is_ok(),
+            (Some(_), other) => panic!("the CA can't check {other}"),
+        };
+        self.0.lock().unwrap().orders[order].authorizations[which].status =
+            if passed { "valid" } else { "invalid" };
     }
 
     fn answer(&self, path: &str, payload: &Value) -> Response<String> {
@@ -105,8 +151,12 @@ impl TestCa {
                     let response = response.status(StatusCode::FORBIDDEN);
                     return response.body(problem.to_string()).unwrap();
                 }
+                let authorizations = names.into_iter().map(|name| Authorization {
+                    name,
+                    status: "pending",
+                });
                 inner.orders.push(Order {
-                    names,
+                    authorizations: authorizations.collect(),
                     certificate: None,
                 });
                 let number = inner.orders.len() - 1;
@@ -118,32 +168,27 @@ impl TestCa {
             "order" => inner.orders[number].state(number),
             "authorization" => {
                 let which: usize = parts.next().unwrap().parse().unwrap();
-                let name = &inner.orders[number].names[which];
-                let kind = match name.parse::<std::net::IpAddr>() {
-                    Ok(_) => "ip",
-                    Err(_) => "dns",
+                let Authorization { name, status } = &inner.orders[number].authorizations[which];
+                let (kind, types) = match name.parse::<IpAddr>() {
+                    Ok(_) => ("ip", &["http-01", "tls-alpn-01"][..]),
+                    Err(_) => ("dns", &["dns-01", "http-01", "tls-alpn-01"][..]),
                 };
+                let challenges = types.iter().map(|each| challenge(number, which, each));
                 json!({
-                    "status": "pending",
+                    "status": status,
                     "identifier": { "type": kind, "value": name },
-                    "challenges": [{
-                        "type": "http-01",
-                        "url": format!("{URL}/challenge"),
-                        "token": format!("token-{number}-{which}"),
-                        "status": "pending",
-                    }],
+                    "challenges": challenges.collect::<Vec<_>>(),
                 })
             }
-            "challenge" => json!({
-                "type": "http-01",
-                "url": format!("{URL}/challenge"),
-                "token": "token",
-                "status": "processing",
-            }),
+            "challenge" => {
+                let which = parts.next().unwrap().parse().unwrap();
+                challenge(number, which, parts.next().unwrap())
+            }
             "finalize" => {
                 let csr = URL_SAFE_NO_PAD.decode(payload["csr"].as_str().unwrap());
                 let order = &mut inner.orders[number];
-                order.certificate = Some(issue(&order.names, &csr.unwrap()));
+                assert_eq!(order.status(), "ready", "the order is finalized too early");
+                order.certificate = Some(issue(&order.names(), &csr.unwrap()));
                 order.state(number)
             }
             "certificate" => {
@@ -156,13 +201,62 @@ impl TestCa {
     }
 }
 
+fn token(order: usize, which: usize) -> String {
+    format!("token-{order}-{which}")
+}
+
+fn challenge(order: usize, which: usize, challenge_type: &str) -> Value {
+    json!({
+        "type": challenge_type,
+        "url": format!("{URL}/challenge/{order}/{which}/{challenge_type}"),
+        "token": token(order, which),
+        "status": "pending",
+    })
+}
+
+/// Whether the server at `address` answers the challenge of `name` that has
+/// `token`, over HTTP.
+async fn serves(address: SocketAddr, name: &str, token: &str) -> bool {
+    let request = format!(
+        "GET /.well-known/acme-challenge/{token} HTTP/1.1\r\n\
+         Host: {name}\r\nConnection: close\r\n\r\n"
+    );
+    let mut answer = String::new();
+    let fetched = async {
+        let mut stream = TcpStream::connect(address).await?;
+        stream.write_all(request.as_bytes()).await?;
+        stream.read_to_string(&mut answer).await
+    };
+    fetched.await.is_ok()
+        && answer.starts_with("HTTP/1.1 200 ")
+        && answer.contains(&format!("\r\n\r\n{token}."))
+}
+
 impl Order {
+    fn names(&self) -> Vec<String> {
+        let names = self.authorizations.iter().map(|each| each.name.clone());
+        names.collect()
+    }
+
+    fn status(&self) -> &'static str {
+        let has = |status| self.authorizations.iter().any(|each| each.status == status);
+        if self.certificate.is_some() {
+            "valid"
+        } else if has("invalid") {
+            "invalid"
+        } else if has("pending") {
+            "pending"
+        } else {
+            "ready"
+        }
+    }
+
     fn state(&self, number: usize) -> Value {
-        let authorizations: Vec<String> = (0..self.names.len())
+        let authorizations: Vec<String> = (0..self.authorizations.len())
             .map(|which| format!("{URL}/authorization/{number}/{which}"))
             .collect();
         json!({
-            "status": if self.certificate.is_some() { "valid" } else { "ready" },
+            "status": self.status(),
             "authorizations": authorizations,
             "finalize": format!("{URL}/finalize/{number}"),
             "certificate": format!("{URL}/certificate/{number}"),
@@ -229,6 +323,9 @@ impl HttpClient for TestCa {
                 .and_then(|jws| URL_SAFE_NO_PAD.decode(jws["payload"].as_str()?).ok())
                 .and_then(|payload| serde_json::from_slice(&payload).ok())
                 .unwrap_or_default();
+            if path.starts_with("/challenge/") {
+                ca.validate(&path).await;
+            }
             let response = ca.answer(&path, &payload);
             Ok(BytesResponse::from(
                 response.map(|body| Full::new(Bytes::from(body))),

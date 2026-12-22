@@ -22,18 +22,26 @@ use crate::solver::http01::{Http01StandaloneSolver, Http01WebrootSolver};
 use crate::solver::tls_alpn01::TlsAlpn01Solver;
 use crate::state::{PendingRotation, State};
 
-/// Build solver instances from config, deduplicating by solver name.
-fn build_solvers(
-    config: &Config,
-    solver_names: &[&str],
-) -> Result<HashMap<String, Box<dyn Solver>>> {
-    let mut solvers: HashMap<String, Box<dyn Solver>> = HashMap::new();
+/// The solvers of a configuration, by their names.
+type Solvers = HashMap<String, Box<dyn Solver>>;
 
-    for &name in solver_names {
-        if solvers.contains_key(name) {
-            continue;
-        }
-        let solver_config = config.solver_config(name)?;
+/// What the certificates of a run share.
+struct Run<'a> {
+    config: &'a Config,
+    state_dir: &'a Path,
+    force: bool,
+    dry_run: bool,
+    /// One for each solver of the configuration, for the whole run: a solver
+    /// that listens keeps its addresses from its first challenge to the end.
+    solvers: Solvers,
+}
+
+/// Builds the solvers of `config`. None of them binds an address or connects
+/// before it has a challenge to present.
+fn build_solvers(config: &Config) -> Result<Solvers> {
+    let mut solvers = Solvers::new();
+
+    for (name, solver_config) in &config.solver {
         let solver: Box<dyn Solver> = match solver_config {
             SolverConfig::Dns01 {
                 dns,
@@ -110,6 +118,13 @@ async fn run_at(
     let mut state_dirty = false;
     let mut pending_hooks: Vec<String> = Vec::new();
     let mut failures: Vec<String> = Vec::new();
+    let run = Run {
+        config,
+        state_dir,
+        force,
+        dry_run,
+        solvers: build_solvers(config)?,
+    };
 
     // Ensure file permissions on existing files before renewal
     for cert_config in &config.certificates {
@@ -132,17 +147,7 @@ async fn run_at(
             continue;
         }
 
-        match renew_certificate(
-            config,
-            &acme,
-            cert_config,
-            &mut state,
-            state_dir,
-            force,
-            dry_run,
-        )
-        .await
-        {
+        match renew_certificate(&run, &acme, cert_config, &mut state).await {
             Ok(None) => {}
             Ok(Some(failed)) => {
                 tracing::info!(name = %cert_config.name, "certificate renewed successfully");
@@ -188,14 +193,19 @@ async fn run_at(
 /// Returns `None` when it wasn't renewed, and otherwise what failed after its
 /// files were written.
 async fn renew_certificate(
-    config: &Config,
+    run: &Run<'_>,
     acme: &AcmeClient,
     cert_config: &CertificateConfig,
     state: &mut State,
-    state_dir: &Path,
-    force: bool,
-    dry_run: bool,
 ) -> Result<Option<Vec<String>>> {
+    let &Run {
+        config,
+        state_dir,
+        force,
+        dry_run,
+        ref solvers,
+    } = run;
+
     // Check pending key rotation
     if let Some(pending) = state.pending_rotations.get(&cert_config.name) {
         if pending.published_at.is_none() {
@@ -240,9 +250,6 @@ async fn renew_certificate(
                 })
         })
         .collect::<Result<Vec<_>>>()?;
-
-    // Build solver instances
-    let solvers = build_solvers(config, &solver_names)?;
 
     // Determine key pair
     let key_result = determine_key(config, cert_config, state, state_dir, dry_run).await?;
@@ -300,8 +307,11 @@ async fn renew_certificate(
 
     // Run ACME flow, ensuring cleanup happens even on failure
     let order_result = async {
-        // Wait for DNS propagation (use the longest delay across all solvers)
-        if let Some(delay) = solvers.values().filter_map(|s| s.propagation_delay()).max() {
+        // Wait for DNS propagation (use the longest delay of the certificate's solvers)
+        let delays = solver_names
+            .iter()
+            .filter_map(|&name| solvers[name].propagation_delay());
+        if let Some(delay) = delays.max() {
             tracing::debug!(seconds = delay.as_secs(), "waiting for DNS propagation");
             tokio::time::sleep(delay).await;
         }
@@ -658,6 +668,7 @@ mod tests {
 
     use super::*;
     use crate::config::KeyType;
+    use crate::solver::tls_alpn01::tests::free_address;
     use crate::test_ca::TestCa;
 
     /// Takes one update as a DNS server that fails before it answers, and
@@ -988,6 +999,43 @@ pre_publish = true
         }
         let san = CertInfo::load(&directory.join("mail.pem")).unwrap().san;
         assert_eq!(san, ["imap.example.com"]);
+    }
+
+    #[tokio::test]
+    async fn answers_for_every_certificate_of_a_run_from_one_server() {
+        for (host, challenge_type) in [(3, "http-01"), (4, "tls-alpn-01")] {
+            let directory = tempfile::tempdir().unwrap();
+            let directory = directory.path();
+            let address = free_address(host);
+            let ca = TestCa::default();
+            ca.check(challenge_type, address);
+            let solver =
+                format!("[solver.server]\ntype = \"{challenge_type}\"\nlisten = \"{address}\"\n");
+            let tables =
+                ["one", "two"].map(|name| certificate_table(name, "solver = \"server\"\n"));
+            let config = config(directory, &format!("{solver}{}", tables.concat()));
+
+            assert_eq!(
+                renew(&ca, &config, directory).await,
+                None,
+                "{challenge_type}"
+            );
+            assert_eq!(ca.orders().len(), 2, "{challenge_type}");
+        }
+    }
+
+    #[tokio::test]
+    async fn waits_for_no_delay_of_a_solver_that_a_certificate_doesnt_use() {
+        let directory = tempfile::tempdir().unwrap();
+        let slow = "[dns.main]\nserver = \"127.0.0.1\"\nzone = \"example.com\"\n\
+             tsig_key_path = \"DIR/none\"\ntsig_key_name = \"certforge.\"\n\
+             [solver.slow]\ntype = \"dns-01\"\ndns = \"main\"\npropagation_delay = 3600\n";
+        let config = config(directory.path(), &format!("{slow}{MAIL}"));
+        let ca = TestCa::default();
+        let run = renew(&ca, &config, directory.path());
+        let limit = std::time::Duration::from_secs(30);
+        let result = tokio::time::timeout(limit, run).await;
+        assert_eq!(result.expect("the run waits"), None);
     }
 
     #[tokio::test]

@@ -208,8 +208,9 @@ ways, which a solver chooses with
 ### A server of its own
 
 With `listen`, certforge serves the challenges itself, on the addresses
-that it names, for as long as it runs, and answers anything else with
-`404`:
+that it names, and answers anything else with `404`. The server starts at
+the first challenge of a run, answers for every certificate that uses the
+solver, and stops when the run ends:
 
 ```toml
 [solver.http]

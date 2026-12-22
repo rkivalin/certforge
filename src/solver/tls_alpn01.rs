@@ -232,7 +232,7 @@ impl super::Solver for TlsAlpn01Solver {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
     use rustls::{AlertDescription, DigitallySignedStruct, SignatureScheme};
     use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
@@ -288,11 +288,23 @@ mod tests {
 
     /// A free port of an address of the loopback network that `host` makes the
     /// test's own.
-    fn free_address(host: u8) -> SocketAddr {
-        std::net::TcpListener::bind((IpAddr::from([127, 87, 37, host]), 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
+    pub fn free_address(host: u8) -> SocketAddr {
+        let listener = std::net::TcpListener::bind((IpAddr::from([127, 87, 37, host]), 0));
+        let listener = listener.unwrap();
+        let address = listener.local_addr().unwrap();
+        free(listener);
+        address
+    }
+
+    /// Closes a listener, and returns once its address can be bound again. A
+    /// program that another test starts meanwhile, such as a hook, keeps a copy
+    /// of the listener open for an instant.
+    pub fn free(listener: std::net::TcpListener) {
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        while std::net::TcpStream::connect(address).is_ok() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 
     fn challenge(identifier: &str) -> ChallengeInfo {
@@ -307,7 +319,7 @@ mod tests {
     /// Connects as a CA does, with the server name `sni` and the protocols
     /// `alpn`, and returns the protocol that the solver agrees to and the
     /// certificate that it presents.
-    async fn handshake(
+    pub async fn handshake(
         address: SocketAddr,
         sni: Option<&str>,
         alpn: &[&[u8]],
