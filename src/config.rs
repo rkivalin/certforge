@@ -242,8 +242,7 @@ pub enum SolverConfig {
     },
     /// HTTP-01: the CA fetches the answer to each challenge from port 80 of
     /// the domain, which certforge serves from a server of its own or writes
-    /// into a web server's directory. It is the one challenge for an IP
-    /// address.
+    /// into a web server's directory. It works for IP addresses too.
     #[serde(rename = "http-01")]
     Http01 {
         /// The address and the port that certforge serves the challenges on,
@@ -262,9 +261,8 @@ pub enum SolverConfig {
         webroot: Option<PathBuf>,
     },
     /// TLS-ALPN-01: the CA connects to port 443 of the domain, where certforge
-    /// answers each challenge on TLS from a server of its own. Today a
-    /// connection of the CA to it stops certforge, so no certificate is issued
-    /// with this solver.
+    /// answers each challenge on TLS from a server of its own. It works for IP
+    /// addresses too, and not for wildcards.
     #[serde(rename = "tls-alpn-01")]
     TlsAlpn01 {
         /// The address and the port that certforge serves the challenges on,
@@ -308,7 +306,7 @@ pub struct CertificateConfig {
     /// The names and the IP addresses that the certificate is for, as in
     /// `["example.com", "www.example.com"]`, at least one. A wildcard,
     /// `"*.example.com"`, needs DNS-01, and an address, such as
-    /// `"203.0.113.1"` or `"2001:db8::1"`, needs HTTP-01.
+    /// `"203.0.113.1"` or `"2001:db8::1"`, needs HTTP-01 or TLS-ALPN-01.
     ///
     /// Write names in lower case and IPv6 addresses in their shortest form, as
     /// the CA writes them back: certforge matches each challenge of the CA to

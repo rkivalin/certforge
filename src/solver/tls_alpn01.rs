@@ -1,13 +1,12 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use rcgen::{CertificateParams, CustomExtension, KeyPair, SanType};
 use ring::digest;
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use tokio::net::TcpListener;
-use tokio::sync::RwLock;
 use tokio_rustls::TlsAcceptor;
 
 use crate::acme::ChallengeInfo;
@@ -19,10 +18,13 @@ const ACME_IDENTIFIER_OID: &[u64] = &[1, 3, 6, 1, 5, 5, 7, 1, 31];
 // ALPN protocol for ACME TLS-ALPN-01
 const ACME_TLS_ALPN_PROTO: &[u8] = b"acme-tls/1";
 
+/// The certificates of the challenges, by the server name that the CA asks for.
+type ChallengeCerts = Arc<RwLock<HashMap<String, Arc<CertifiedKey>>>>;
+
 /// TLS-ALPN-01 solver with dynamic certificate resolution.
 pub struct TlsAlpn01Solver {
     listen: Vec<SocketAddr>,
-    certs: Arc<RwLock<HashMap<String, Arc<CertifiedKey>>>>,
+    certs: ChallengeCerts,
     _server_handle: tokio::sync::OnceCell<tokio::task::JoinHandle<()>>,
     server_started: Arc<tokio::sync::Notify>,
 }
@@ -110,18 +112,40 @@ impl TlsAlpn01Solver {
     }
 }
 
-/// Dynamic certificate resolver for TLS-ALPN-01 challenges.
+/// Dynamic certificate resolver for TLS-ALPN-01 challenges. It has no
+/// certificate for a client that asks for no protocol, which rustls would
+/// serve all the same, while it refuses one that asks for others alone.
 #[derive(Debug)]
 struct AcmeResolver {
-    certs: Arc<RwLock<HashMap<String, Arc<CertifiedKey>>>>,
+    certs: ChallengeCerts,
 }
 
 impl ResolvesServerCert for AcmeResolver {
     fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let _ = client_hello.alpn()?;
         let server_name = client_hello.server_name()?;
-        // Try blocking read — this runs in the TLS handshake path
-        let certs = self.certs.blocking_read();
+        let certs = self.certs.read().unwrap_or_else(PoisonError::into_inner);
         certs.get(server_name).cloned()
+    }
+}
+
+/// The server name that a CA sends to validate an identifier: a domain as it
+/// is, in lower case, and an IP address as its reverse name, such as
+/// `53.2.0.192.in-addr.arpa` (RFC 8738, section 6).
+fn validation_server_name(identifier: &str) -> String {
+    match identifier.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => {
+            let [a, b, c, d] = ip.octets();
+            format!("{d}.{c}.{b}.{a}.in-addr.arpa")
+        }
+        Ok(IpAddr::V6(ip)) => {
+            let mut name = String::new();
+            for octet in ip.octets().iter().rev() {
+                name.push_str(&format!("{:x}.{:x}.", octet & 0xf, octet >> 4));
+            }
+            name + "ip6.arpa"
+        }
+        Err(_) => identifier.to_ascii_lowercase(),
     }
 }
 
@@ -185,18 +209,242 @@ impl super::Solver for TlsAlpn01Solver {
 
         self.certs
             .write()
-            .await
-            .insert(challenge.identifier.clone(), Arc::new(certified_key));
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                validation_server_name(&challenge.identifier),
+                Arc::new(certified_key),
+            );
 
         Ok(())
     }
 
     async fn cleanup(&self, challenge: &ChallengeInfo) -> Result<()> {
-        self.certs.write().await.remove(&challenge.identifier);
+        self.certs
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&validation_server_name(&challenge.identifier));
         tracing::debug!(
             identifier = %challenge.identifier,
             "cleaned up TLS-ALPN-01 challenge"
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+    use rustls::{AlertDescription, DigitallySignedStruct, SignatureScheme};
+    use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
+    use sha2::{Digest, Sha256};
+    use tokio::net::TcpStream;
+    use tokio_rustls::TlsConnector;
+    use x509_parser::prelude::*;
+
+    use super::super::Solver;
+    use super::*;
+
+    /// Takes any certificate, for the test to look at. The checks of rustls
+    /// refuse a critical extension that they don't know, as acmeIdentifier.
+    #[derive(Debug)]
+    struct AnyCertificate;
+
+    impl ServerCertVerifier for AnyCertificate {
+        fn verify_server_cert(
+            &self,
+            _end_entity: &CertificateDer<'_>,
+            _intermediates: &[CertificateDer<'_>],
+            _server_name: &ServerName<'_>,
+            _ocsp_response: &[u8],
+            _now: UnixTime,
+        ) -> std::result::Result<ServerCertVerified, rustls::Error> {
+            Ok(ServerCertVerified::assertion())
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            _message: &[u8],
+            _cert: &CertificateDer<'_>,
+            _dss: &DigitallySignedStruct,
+        ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            _message: &[u8],
+            _cert: &CertificateDer<'_>,
+            _dss: &DigitallySignedStruct,
+        ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            rustls::crypto::ring::default_provider()
+                .signature_verification_algorithms
+                .supported_schemes()
+        }
+    }
+
+    /// A free port of an address of the loopback network that `host` makes the
+    /// test's own.
+    fn free_address(host: u8) -> SocketAddr {
+        std::net::TcpListener::bind((IpAddr::from([127, 87, 37, host]), 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+    }
+
+    fn challenge(identifier: &str) -> ChallengeInfo {
+        ChallengeInfo {
+            identifier: identifier.into(),
+            token: "token".into(),
+            key_authorization: format!("token.thumbprint-{identifier}"),
+            dns_value: String::new(),
+        }
+    }
+
+    /// Connects as a CA does, with the server name `sni` and the protocols
+    /// `alpn`, and returns the protocol that the solver agrees to and the
+    /// certificate that it presents.
+    async fn handshake(
+        address: SocketAddr,
+        sni: Option<&str>,
+        alpn: &[&[u8]],
+    ) -> std::io::Result<(Option<Vec<u8>>, Vec<u8>)> {
+        let mut config = rustls::ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AnyCertificate))
+            .with_no_client_auth();
+        config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+        config.enable_sni = sni.is_some();
+
+        let name = ServerName::try_from(sni.unwrap_or("unnamed.example.com").to_string()).unwrap();
+        let stream = TcpStream::connect(address).await?;
+        let stream = TlsConnector::from(Arc::new(config))
+            .connect(name, stream)
+            .await?;
+        let (_, connection) = stream.get_ref();
+        Ok((
+            connection.alpn_protocol().map(|p| p.to_vec()),
+            connection.peer_certificates().unwrap()[0].to_vec(),
+        ))
+    }
+
+    /// Checks that the server refuses a handshake as `handshake` starts it, with
+    /// the alert `expected`.
+    async fn assert_refused(
+        what: &str,
+        address: SocketAddr,
+        sni: Option<&str>,
+        alpn: &[&[u8]],
+        expected: AlertDescription,
+    ) {
+        let Err(error) = handshake(address, sni, alpn).await else {
+            panic!("a handshake {what} is accepted");
+        };
+        match error.get_ref().and_then(|e| e.downcast_ref()) {
+            Some(rustls::Error::AlertReceived(alert)) => assert_eq!(*alert, expected, "{what}"),
+            _ => panic!("a handshake {what} ends without an alert: {error}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn presents_the_certificate_of_a_challenge_to_the_ca() {
+        let v6_name = "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa";
+        let identifiers = [
+            (
+                "test.example.com",
+                "test.example.com",
+                GeneralName::DNSName("test.example.com"),
+            ),
+            (
+                "192.0.2.53",
+                "53.2.0.192.in-addr.arpa",
+                GeneralName::IPAddress(&[192, 0, 2, 53]),
+            ),
+            (
+                "2001:db8::1",
+                v6_name,
+                GeneralName::IPAddress(&[
+                    0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+                ]),
+            ),
+        ];
+
+        let address = free_address(1);
+        let solver = TlsAlpn01Solver::new(vec![address]);
+        for (identifier, _, _) in &identifiers {
+            solver.present(&challenge(identifier)).await.unwrap();
+        }
+
+        for (identifier, sni, san) in &identifiers {
+            let (protocol, der) = handshake(address, Some(sni), &[ACME_TLS_ALPN_PROTO])
+                .await
+                .unwrap_or_else(|e| panic!("{identifier}: the handshake failed: {e}"));
+            assert_eq!(protocol.as_deref(), Some(ACME_TLS_ALPN_PROTO));
+            let (_, cert) = X509Certificate::from_der(&der).unwrap();
+
+            let names = cert.subject_alternative_name().unwrap().unwrap();
+            assert_eq!(
+                names.value.general_names,
+                std::slice::from_ref(san),
+                "{identifier}"
+            );
+
+            let extension = cert
+                .extensions()
+                .iter()
+                .find(|e| e.oid.to_id_string() == "1.3.6.1.5.5.7.1.31")
+                .unwrap_or_else(|| panic!("{identifier}: no acmeIdentifier extension"));
+            assert!(extension.critical, "{identifier}");
+            let mut value = vec![0x04, 32];
+            value.extend(Sha256::digest(challenge(identifier).key_authorization));
+            assert_eq!(extension.value, value, "{identifier}");
+        }
+    }
+
+    #[tokio::test]
+    async fn refuses_a_handshake_that_asks_for_no_challenge() {
+        let name = "test.example.com";
+        let address = free_address(2);
+        let solver = TlsAlpn01Solver::new(vec![address]);
+        solver.present(&challenge(name)).await.unwrap();
+
+        let acme: &[&[u8]] = &[ACME_TLS_ALPN_PROTO];
+        for (what, sni, alpn, expected) in [
+            (
+                "without ALPN",
+                Some(name),
+                &[] as &[&[u8]],
+                AlertDescription::AccessDenied,
+            ),
+            (
+                "for another protocol",
+                Some(name),
+                &[b"h2"],
+                AlertDescription::NoApplicationProtocol,
+            ),
+            (
+                "for a name without a challenge",
+                Some("other.example.com"),
+                acme,
+                AlertDescription::AccessDenied,
+            ),
+            ("without a name", None, acme, AlertDescription::AccessDenied),
+        ] {
+            assert_refused(what, address, sni, alpn, expected).await;
+        }
+
+        handshake(address, Some(name), acme).await.unwrap();
+        solver.cleanup(&challenge(name)).await.unwrap();
+        assert_refused(
+            "for a challenge that is cleaned up",
+            address,
+            Some(name),
+            acme,
+            AlertDescription::AccessDenied,
+        )
+        .await;
     }
 }

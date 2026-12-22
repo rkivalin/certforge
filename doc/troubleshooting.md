@@ -51,7 +51,7 @@ refers to, and ignores a key that it doesn't know
 | `certificate …: no solver configured for domain '…' (set solver, solvers, or default_solver)` | The certificate names no solver, and there is no `default_solver`. A `default_solver` written below `[acme]` belongs to `[acme]` and is ignored: move it above. |
 | `certificate …: domain '…' does not match any zone in dns.… ([…])` | The DNS client of the domain's DNS-01 solver has no zone that `_acme-challenge.` and the domain falls in ([`zones`](configuration.md#dnsnamezones)). |
 | `certificate …: DANE name '…' does not match any zone in dns.… ([…])` | The same for a TLSA name of a DANE block. |
-| `certificate …: DNS-01 solver cannot be used with IP address …` | An address needs HTTP-01 ([Certificates for IP addresses](challenges.md#certificates-for-ip-addresses)). |
+| `certificate …: DNS-01 solver cannot be used with IP address …` | An address needs HTTP-01 or TLS-ALPN-01 ([Certificates for IP addresses](challenges.md#certificates-for-ip-addresses)). |
 | `certificate …: solvers length (…) must match domains length (…)` | `solvers` needs one entry for each domain. |
 | `certificate …: invalid key_mode '…'`, `… invalid cert_mode '…'` | A mode is an octal number in a string, as `"0640"`. |
 | `acme: either account_key_credential or account_key_path must be set` | The account needs a file. So do a TSIG secret (`dns.…: either tsig_key_credential or tsig_key_path must be set`) and the key of a certificate (`certificate …: either key_credential or key_path must be set`). |
@@ -65,7 +65,7 @@ printed by `issue`.
 | -------------- | ------------- |
 | `ACME error: order became invalid` | The CA checked a challenge and it failed. certforge doesn't log the reason that the CA gives; the usual ones are below. |
 | `ACME error: order still pending after max retries` | The CA hadn't finished checking the challenges after about a minute. The next run tries again. |
-| `ACME error: no Http01 challenge for *.example.com` | The CA doesn't offer that challenge for that domain: a wildcard needs DNS-01, and an address HTTP-01 ([Challenges](challenges.md)). |
+| `ACME error: no Http01 challenge for *.example.com` | The CA doesn't offer that challenge for that domain: a wildcard needs DNS-01, and an address HTTP-01 or TLS-ALPN-01 ([Challenges](challenges.md)). |
 | `ACME error: API error: … (urn:ietf:params:acme:error:rateLimited)` | A [rate limit](#rate-limits) of the CA. Other kinds of error after `API error:` are the CA's refusals, which its words explain. |
 | `ACME error: HTTP request failure: …` | The CA can't be reached at [`directory_url`](configuration.md#acmedirectory_url). |
 | `key error: RSA key generation not yet supported; use ecdsa-p256 or ecdsa-p384` | An RSA [`key_type`](configuration.md#certificatekey_type) ([Known problems](#known-problems)). |
@@ -91,6 +91,10 @@ When a challenge fails, look at the challenge:
   host, a web server that doesn't serve the [`webroot`](configuration.md#solvernamewebroot),
   or a solver that couldn't bind its address, which it logs as a warning,
   `failed to bind address` ([Known problems](#known-problems)).
+- **TLS-ALPN-01**: the CA didn't reach certforge's answer on port 443 of
+  every address of the name. The causes are those of HTTP-01, or a proxy on
+  port 443 that answers the connection itself rather than pass it on
+  ([TLS-ALPN-01](challenges.md#tls-alpn-01)).
 
 ## Hooks
 
@@ -164,9 +168,6 @@ fixes it.
 - **RSA keys.** `config-check` takes `key_type = "rsa2048"` and
   `"rsa4096"`, but the renewal fails with `RSA key generation not yet
   supported`. Use `ecdsa-p256` or `ecdsa-p384`.
-- **TLS-ALPN-01.** A solver of type `tls-alpn-01` stops certforge at the
-  first connection of the CA to it, and couldn't answer for an IP address
-  either. Use HTTP-01 or DNS-01.
 - **A solver that binds no address.** When an HTTP-01 or TLS-ALPN-01
   solver can bind none of its `listen` addresses, as when a web server
   holds port 80, it only logs `failed to bind address`, and the order fails

@@ -16,7 +16,8 @@ challenge:
   point at the host, but not for wildcards.
 - **TLS-ALPN-01**: a certificate of its own, served on port 443 of the
   domain to the CA, which asks for it with the ALPN protocol `acme-tls/1`.
-  It doesn't work yet ([TLS-ALPN-01](#tls-alpn-01)).
+  It works for names and IP addresses that point at the host, but not for
+  wildcards.
 
 ## Choosing a solver for each domain
 
@@ -267,15 +268,25 @@ serves it while certforge runs, so port 443 has to be free then, or a proxy
 in front passes the connections that ask for `acme-tls/1` on to it. It
 needs no port 80.
 
-TLS-ALPN-01 doesn't work yet: use HTTP-01 or DNS-01 instead
-([Known problems](troubleshooting.md#known-problems)).
+```toml
+[solver.tls]
+type = "tls-alpn-01"
+listen = "[::]:443"
+```
+
+certforge answers only a connection that asks for `acme-tls/1` and for a
+name with a challenge, and refuses any other. A proxy in front passes the
+TLS connection on as it is, without ending it: the CA has to see the
+certificate that certforge serves.
 
 ## Certificates for IP addresses
 
 An address in [`domains`](configuration.md#certificatedomains), IPv4 or
 IPv6, is validated at the address itself: with HTTP-01, the CA fetches the
-challenge from port 80 of the address. `config-check` refuses DNS-01 for an
-address.
+challenge from port 80 of the address, and with TLS-ALPN-01, it connects to
+port 443 of the address and asks for its reverse name, such as
+`1.113.0.203.in-addr.arpa`. The reverse name needs no record in the DNS.
+`config-check` refuses DNS-01 for an address.
 
 Let's Encrypt issues certificates for addresses only in its `shortlived`
 profile, whose certificates last about six days, so such a certificate is

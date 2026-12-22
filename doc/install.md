@@ -21,9 +21,10 @@ on need on top of that.
   certificate ([Challenges](challenges.md)):
   - for DNS-01, which wildcards need, the primary DNS server of the zone,
     taking dynamic updates (RFC 2136) signed with a TSIG key over TCP;
-  - for HTTP-01, which addresses need, port 80 of the host, either free
-    while certforge runs or served by a web server from a directory that
-    certforge writes to.
+  - for HTTP-01, port 80 of the host, either free while certforge runs or
+    served by a web server from a directory that certforge writes to;
+  - for TLS-ALPN-01, port 443 of the host, free while certforge runs.
+    Addresses need this one or HTTP-01.
 - **A zone signed with DNSSEC**, for DANE only ([DANE](dane.md)).
 
 certforge isn't a daemon: the timer starts it once a day, and it exits

@@ -5,11 +5,11 @@
 certforge is an ACME client for a Linux server that runs systemd. It
 obtains certificates from a certificate authority, Let's Encrypt unless
 the configuration names another, and renews them. It answers DNS-01 with
-dynamic updates of the DNS signed with TSIG and HTTP-01 from a server of
-its own or a web server's directory, publishes the TLSA records of DANE
-through the same updates, can keep keys and secrets as systemd
-credentials, and reloads the services that use a certificate. It runs as
-root, and only for a moment: `certforge.timer` starts `certforge.service`,
+dynamic updates of the DNS signed with TSIG, HTTP-01 from a server of
+its own or a web server's directory and TLS-ALPN-01 from a server of its
+own, publishes the TLSA records of DANE through the same updates, can keep
+keys and secrets as systemd credentials, and reloads the services that use
+a certificate. It runs as root, and only for a moment: `certforge.timer` starts `certforge.service`,
 which is `certforge renew`, once a day, and it renews what is due and
 exits. One TOML file, `/etc/certforge/config.toml`, says what to do, and
 `/var/lib/certforge` holds the state between runs.
@@ -113,11 +113,12 @@ cargo run -- -c examples/config.toml config-check
   with configurations written in the tests), TLSA records (`dns/tlsa.rs`),
   keys (`keys.rs`), reading a certificate (`certs.rs`), the form of the
   log (`logging.rs`, and `tests/logging.rs` with files in place of the
-  journal's stream), `--version`, and the reference, against `doc/` and
-  `examples/config.toml`.
-  No test reaches an ACME server or a DNS server, or runs a renewal, a
-  solver, a hook, `systemd-creds` or a change of a file's mode: a change to
-  those is tried against the CA and the DNS server below.
+  journal's stream), the TLS-ALPN-01 solver (`solver/tls_alpn01.rs`, with
+  handshakes on loopback), `--version`, and the reference, against `doc/`
+  and `examples/config.toml`.
+  No test reaches an ACME server or a DNS server, or runs a renewal,
+  another solver, a hook, `systemd-creds` or a change of a file's mode: a
+  change to those is tried against the CA and the DNS server below.
 - `config-check`, `status` and `--dry-run dane-publish` read files and do
   nothing else, so they run anywhere, with `-c` and `--state-dir` pointing
   at files of your own. `renew`, `issue` and `account` reach the CA, even
@@ -233,8 +234,9 @@ it. So, in the same commit:
 Pebble, the ACME test server of Let's Encrypt, and BIND run in containers
 that share one network namespace with loopback alone, and certforge runs
 in it too. Pebble asks BIND, which takes certforge's updates, for the
-records of the challenges and for the addresses of names, so DNS-01, DANE
-and HTTP-01 all work, the last for names whose address is `127.0.0.1`.
+records of the challenges and for the addresses of names, so DNS-01, DANE,
+HTTP-01 and TLS-ALPN-01 all work, the last two for names whose address is
+`127.0.0.1` and for that address itself.
 From the root of the checkout:
 
 ```sh
@@ -280,6 +282,10 @@ propagation_delay = 0
 type = "http-01"
 listen = "127.0.0.1:5002"
 
+[solver.tls]
+type = "tls-alpn-01"
+listen = "127.0.0.1:5001"
+
 [[certificate]]
 name = "mail"
 domains = ["mail.example.com"]
@@ -299,6 +305,14 @@ solver = "http"
 profile = "shortlived"
 key_path = "/try/www.key"
 cert_path = "/try/www.pem"
+
+[[certificate]]
+name = "tls"
+domains = ["www.example.com", "127.0.0.1"]
+solver = "tls"
+profile = "default"
+key_path = "/try/tls.key"
+cert_path = "/try/tls.pem"
 EOF
 docker run -d --rm --name certforge-ca --network none \
   -e PEBBLE_VA_NOSLEEP=1 -e PEBBLE_AUTHZREUSE=0 \
@@ -317,8 +331,9 @@ cf() {
 cf issue --name mail   # DNS-01, then the TLSA record
 cf dane-check
 cf issue --name www    # HTTP-01, from certforge's own server
+cf issue --name tls    # TLS-ALPN-01, for a name and an IP address
 cf status
-cf renew               # renews www, which is due, and not mail
+cf renew               # renews www, which is due, and not the others
 docker rm -fv certforge-dns certforge-ca
 rm -rf "$try"
 ```
@@ -347,8 +362,9 @@ rm -rf "$try"
   random, `default`, of 90 days, or `shortlived`, of 6, so the
   configuration names one: `renew` finds a certificate due within 30
   days, `renew_before_days` by default.
-- Pebble checks HTTP-01 on port 5002, not 80, so the solver listens
-  there. `docker logs certforge-ca` shows the validations, and
+- Pebble checks HTTP-01 on port 5002, not 80, and TLS-ALPN-01 on 5001, not
+  443, so the solvers listen there. `docker logs certforge-ca` shows the
+  validations, and
   `docker exec certforge-dns dig @127.0.0.1 _25._tcp.mail.example.com TLSA`
   what the zone has. Pebble keeps its accounts in memory, and BIND its
   changes in volumes of its own, which `docker rm -fv` removes with it:
@@ -356,8 +372,8 @@ rm -rf "$try"
 - Encrypted credentials, which need `systemd-creds` with the key of a
   host, the hooks `systemd-reload` and `systemd-restart`, which need the
   system bus, and the owners of files, which need root, don't work in the
-  namespace, and neither does TLS-ALPN-01, a known problem. A `command`
-  hook and a `webroot`, served by a web server in the namespace, do.
+  namespace. A `command` hook and a `webroot`, served by a web server in
+  the namespace, do.
 
 ## Releases
 

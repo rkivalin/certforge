@@ -9,10 +9,11 @@ services that use the certificates. It is meant for people who run their
 own servers, and often their own DNS.
 
 - **Challenges**: DNS-01 through dynamic updates of the DNS signed with
-  TSIG (RFC 2136), and HTTP-01 from a server of its own or from the
-  directory of a web server, with a solver chosen for each certificate.
+  TSIG (RFC 2136), HTTP-01 from a server of its own or from the
+  directory of a web server, and TLS-ALPN-01, with a solver chosen for each
+  certificate.
 - **Wildcards and IP addresses**: wildcard certificates through DNS-01, and
-  certificates for IPv4 and IPv6 addresses through HTTP-01.
+  certificates for IPv4 and IPv6 addresses through HTTP-01 or TLS-ALPN-01.
 - **DANE**: TLSA records (RFC 6698, RFC 7671, RFC 7672) published after
   each issuance, for as many servers as share a certificate. DANE-EE
   records of the public key survive renewals.
@@ -23,10 +24,9 @@ own servers, and often their own DNS.
 - **One TOML file**, with named DNS clients, named solvers and named hooks
   that the certificates refer to.
 
-The configuration also has TLS-ALPN-01, a solver for each domain of a
-certificate and the pre-publication of TLSA records at a key rotation, but
-these have [known problems](doc/troubleshooting.md#known-problems) in this
-version.
+The configuration also has a solver for each domain of a certificate and
+the pre-publication of TLSA records at a key rotation, but these have
+[known problems](doc/troubleshooting.md#known-problems) in this version.
 
 ## What it needs
 
@@ -34,7 +34,7 @@ version.
 - An ACME certificate authority, such as Let's Encrypt.
 - For DNS-01, a DNS server that takes dynamic updates signed with TSIG for
   the zones of the certificates. For HTTP-01, port 80 of the host, or a
-  web server on it.
+  web server on it. For TLS-ALPN-01, port 443 of the host.
 - For DANE, zones signed with DNSSEC.
 
 ## Installing

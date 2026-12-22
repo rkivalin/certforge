@@ -271,7 +271,7 @@ name used twice.
 Required, and not empty. The names and the IP addresses that the
 certificate is for, as in `["example.com", "www.example.com"]`. A
 wildcard, `"*.example.com"`, needs DNS-01, and an address, such as
-`"203.0.113.1"` or `"2001:db8::1"`, needs HTTP-01
+`"203.0.113.1"` or `"2001:db8::1"`, needs HTTP-01 or TLS-ALPN-01
 ([Challenges](challenges.md)).
 
 Write names in lower case and IPv6 addresses in their shortest form, as
