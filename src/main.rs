@@ -259,7 +259,9 @@ async fn dane_publish(
             dane::publish_tlsa(&mut updater, dns_config, dane_config, &records).await?;
         }
 
-        tracing::info!(name = %cert_config.name, "DANE TLSA records published");
+        if !dry_run {
+            tracing::info!(name = %cert_config.name, "DANE TLSA records published");
+        }
     }
 
     Ok(())

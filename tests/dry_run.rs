@@ -31,6 +31,21 @@ cert_path = "DIR/mail.pem"
   command = ["touch", "DIR/hooked"]
 "#;
 
+const DNS: &str = r#"
+[dns.main]
+server = "127.0.0.1"
+port = 1
+zone = "example.com"
+tsig_key_path = "DIR/tsig.key"
+tsig_key_name = "certforge."
+"#;
+
+const DANE: &str = r#"
+  [[certificate.dane]]
+  dns = "main"
+  names = ["_25._tcp.mail.example.com"]
+"#;
+
 /// Runs certforge with the configuration `text`, whose `DIR` is `directory`,
 /// where it goes to `config.toml`.
 fn certforge(directory: &Path, text: &str, arguments: &[&str]) -> Output {
@@ -129,4 +144,26 @@ fn leaves_the_account_alone() {
     assert_says(&deactivate, &[id, "dry-run: would remove the account file"]);
     assert_eq!(fs::read_to_string(&file).unwrap(), account);
     assert_eq!(files(path), ["account.key", "config.toml"]);
+}
+
+#[test]
+fn prints_the_tlsa_records_and_publishes_none() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let names = vec!["mail.example.com".to_owned()];
+    let certificate = rcgen::generate_simple_self_signed(names).unwrap();
+    fs::write(path.join("mail.pem"), certificate.cert.pem()).unwrap();
+
+    let config = format!("{CONFIG}{DNS}{CERTIFICATE}{DANE}");
+    let output = certforge(path, &config, &["--dry-run", "dane-publish"]);
+    let printed = String::from_utf8(output.stdout).unwrap();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{printed}{error}");
+    let lines: Vec<_> = printed.lines().collect();
+    let record = "_25._tcp.mail.example.com. IN TLSA 3 1 1 ";
+    assert!(
+        lines.len() == 1 && lines[0].starts_with(record),
+        "a dry run prints the record and nothing else:\n{printed}"
+    );
+    assert_eq!(files(path), ["config.toml", "mail.pem"]);
 }
