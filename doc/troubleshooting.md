@@ -103,7 +103,17 @@ the CA gives only that. What usually lies behind it depends on the challenge:
   other servers of the zone may need more than
   [`propagation_delay`](configuration.md#solvernamepropagation_delay); the
   name may be delegated to another zone than the one that certforge
-  updated; or the chain of DNSSEC to it may be broken.
+  updated; or the chain of DNSSEC to it may be broken. Or the record was
+  there, and the CA went by an old answer: when it checked the same name a
+  moment before, for another order, such as one for the same certificate
+  from another host or a run repeated at once, it may answer from the cache
+  of its resolver. Users of Let's Encrypt report this as an `Incorrect TXT
+  record` with the value of the other order. A resolver keeps a record no
+  longer than its TTL, 60 seconds for the one that certforge publishes, so
+  a minute's wait before the next try is enough then. After a check that
+  found no record at all, it keeps the answer that there is none, for the
+  negative TTL of the zone, which is often longer than a minute: the lower
+  of the TTL of the zone's SOA record and the last field of that record.
 - **HTTP-01**: the CA didn't reach certforge's answer on port 80 of every
   address of the name. A firewall, an `AAAA` record that points at another
   host, a web server that doesn't serve the [`webroot`](configuration.md#solvernamewebroot),
