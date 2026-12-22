@@ -13,6 +13,11 @@ use tokio::sync::RwLock;
 
 use crate::acme::ChallengeInfo;
 use crate::error::{Error, Result};
+use crate::files::{self, Attributes};
+
+/// The mode of the files of a webroot, which a web server reads as a user of
+/// its own.
+const TOKEN_MODE: u32 = 0o644;
 
 /// HTTP-01 solver: standalone HTTP server mode.
 pub struct Http01StandaloneSolver {
@@ -179,10 +184,11 @@ impl Http01WebrootSolver {
 impl super::Solver for Http01WebrootSolver {
     async fn present(&self, challenge: &ChallengeInfo) -> Result<()> {
         let path = self.challenge_path(&challenge.token);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&path, &challenge.key_authorization)?;
+        files::write(
+            &path,
+            challenge.key_authorization.as_bytes(),
+            &Attributes::mode(TOKEN_MODE),
+        )?;
         tracing::debug!(
             identifier = %challenge.identifier,
             path = %path.display(),

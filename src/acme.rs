@@ -9,6 +9,8 @@ use instant_acme::{
 use crate::config::AcmeConfig;
 use crate::credentials;
 use crate::error::{Error, Result};
+use crate::files::Attributes;
+use crate::permissions::KEY_MODE;
 
 pub struct AcmeClient {
     account: Account,
@@ -78,19 +80,18 @@ impl AcmeClient {
         let creds_json = serde_json::to_vec(&creds)
             .map_err(|e| Error::Config(format!("failed to serialize credentials: {e}")))?;
 
+        credentials::stage_secret(
+            &creds_json,
+            config.account_key_credential.as_deref(),
+            config.account_key_path.as_deref(),
+            &Attributes::mode(KEY_MODE),
+        )
+        .await?
+        .commit()?
+        .sync();
         if let Some(cred_path) = &config.account_key_credential {
-            credentials::encrypt_credential(&creds_json, cred_path).await?;
             tracing::info!(path = %cred_path.display(), "saved account credentials (encrypted)");
         } else if let Some(file_path) = &config.account_key_path {
-            if let Some(parent) = file_path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(file_path, &creds_json)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(file_path, std::fs::Permissions::from_mode(0o600))?;
-            }
             tracing::info!(path = %file_path.display(), "saved account credentials");
         }
 

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt::Display;
 use std::path::Path;
 
 use instant_acme::ChallengeType;
@@ -11,8 +12,10 @@ use crate::dane;
 use crate::dns::tsig;
 use crate::dns::update::DnsUpdater;
 use crate::error::{Error, Result};
+use crate::files::{self, Attributes, Committed, Staged};
 use crate::hooks;
 use crate::keys::CertKeyPair;
+use crate::permissions::{self, KEY_MODE};
 use crate::solver::Solver;
 use crate::solver::dns01::Dns01Solver;
 use crate::solver::http01::{Http01StandaloneSolver, Http01WebrootSolver};
@@ -88,7 +91,7 @@ pub async fn run(
         {
             continue;
         }
-        if let Err(e) = crate::permissions::ensure_permissions(cert_config, dry_run) {
+        if let Err(e) = permissions::ensure_permissions(cert_config, dry_run) {
             tracing::warn!(name = %cert_config.name, error = %e, "failed to set file permissions");
         }
     }
@@ -178,6 +181,9 @@ async fn renew_certificate(
         }
         tracing::info!(name = %cert_config.name, days_remaining = days, "certificate expiring soon, renewing");
     }
+
+    let cert_attributes = permissions::of_cert(cert_config)?;
+    let key_attributes = permissions::of_key(cert_config)?;
 
     // Resolve solver names for each domain
     let solver_names: Vec<&str> = cert_config
@@ -282,30 +288,19 @@ async fn renew_certificate(
 
     let cert_pem = order_result?;
 
-    // Save certificate
-    if let Some(parent) = cert_config.cert_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            Error::Certificate(format!(
-                "failed to create directory {}: {e}",
-                parent.display()
-            ))
-        })?;
-    }
-    std::fs::write(&cert_config.cert_path, &cert_pem).map_err(|e| {
-        Error::Certificate(format!(
-            "failed to write certificate to {}: {e}",
-            cert_config.cert_path.display()
-        ))
-    })?;
-    tracing::info!(path = %cert_config.cert_path.display(), "saved certificate");
-
-    if key_result.needs_save {
-        save_key(&key_result.key, cert_config).await?;
-    }
+    let key = if key_result.needs_save {
+        Some(stage_key(&key_result.key, cert_config, &key_attributes).await?)
+    } else {
+        None
+    };
+    let cert = Staged::new(
+        &cert_config.cert_path,
+        cert_pem.as_bytes(),
+        &cert_attributes,
+    )
+    .map_err(|e| cert_write_error(cert_config, e))?;
+    put_in_place(key, cert, cert_config)?;
     finish_rotation(state, state_dir, &cert_config.name);
-
-    // Apply file permissions
-    crate::permissions::ensure_permissions(cert_config, false)?;
 
     // Publish DANE TLSA records (non-fatal: don't block hooks if DANE fails)
     if !cert_config.dane.is_empty() {
@@ -395,18 +390,18 @@ async fn determine_key(
             if !dry_run {
                 if keep_key {
                     let pending_dir = state_dir.join("pending");
-                    std::fs::create_dir_all(&pending_dir)?;
                     let pending_key_path = pending_dir.join(format!("{}.key", cert_config.name));
-                    std::fs::write(&pending_key_path, new_key.to_pem())?;
-
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        std::fs::set_permissions(
-                            &pending_key_path,
-                            std::fs::Permissions::from_mode(0o600),
-                        )?;
-                    }
+                    files::write(
+                        &pending_key_path,
+                        new_key.to_pem().as_bytes(),
+                        &Attributes::mode(KEY_MODE),
+                    )
+                    .map_err(|e| {
+                        Error::Key(format!(
+                            "failed to write key to {}: {e}",
+                            pending_key_path.display()
+                        ))
+                    })?;
 
                     state.pending_rotations.insert(
                         cert_config.name.clone(),
@@ -490,38 +485,70 @@ fn finish_rotation(state: &mut State, state_dir: &Path, name: &str) {
     }
 }
 
-async fn save_key(key: &CertKeyPair, cert_config: &CertificateConfig) -> Result<()> {
-    let pem = key.to_pem();
+async fn stage_key(
+    key: &CertKeyPair,
+    cert_config: &CertificateConfig,
+    attributes: &Attributes,
+) -> Result<Staged> {
+    credentials::stage_secret(
+        key.to_pem().as_bytes(),
+        cert_config.key_credential.as_deref(),
+        cert_config.key_path.as_deref(),
+        attributes,
+    )
+    .await
+    .map_err(|e| key_write_error(cert_config, e))
+}
 
-    if let Some(cred_path) = &cert_config.key_credential {
-        credentials::encrypt_credential(pem.as_bytes(), cred_path)
-            .await
-            .map_err(|e| {
-                Error::Key(format!(
-                    "failed to save encrypted key to {}: {e}",
-                    cred_path.display()
-                ))
-            })?;
-        tracing::info!(path = %cred_path.display(), "saved private key (encrypted)");
-    } else if let Some(key_path) = &cert_config.key_path {
-        if let Some(parent) = key_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                Error::Key(format!(
-                    "failed to create directory {}: {e}",
-                    parent.display()
-                ))
-            })?;
+/// Puts a new certificate in its place, and the new key before it if there is
+/// one. When the certificate can't follow, the old key comes back.
+///
+/// A run that is killed between the two leaves the new key with the old
+/// certificate, which is mostly still due, so that the next run mends the
+/// pair. The other way around, nothing would be due for weeks, and the key of
+/// the new certificate would be lost.
+fn put_in_place(key: Option<Staged>, cert: Staged, cert_config: &CertificateConfig) -> Result<()> {
+    let key = key
+        .map(Staged::commit)
+        .transpose()
+        .map_err(|e| key_write_error(cert_config, e))?;
+    let cert = match cert.commit() {
+        Ok(cert) => cert,
+        Err(e) => {
+            if let Some(Err(e)) = key.map(Committed::undo) {
+                tracing::error!(name = %cert_config.name, error = %e, "failed to put the old key back");
+            }
+            return Err(cert_write_error(cert_config, e));
         }
-        std::fs::write(key_path, &pem).map_err(|e| {
-            Error::Key(format!(
-                "failed to write key to {}: {e}",
-                key_path.display()
-            ))
-        })?;
-        tracing::info!(path = %key_path.display(), "saved private key");
+    };
+    cert.sync();
+    tracing::info!(path = %cert_config.cert_path.display(), "saved certificate");
+    if let Some(key) = key {
+        key.sync();
+        if let Some(cred_path) = &cert_config.key_credential {
+            tracing::info!(path = %cred_path.display(), "saved private key (encrypted)");
+        } else if let Some(key_path) = &cert_config.key_path {
+            tracing::info!(path = %key_path.display(), "saved private key");
+        }
     }
-
     Ok(())
+}
+
+fn key_write_error(cert_config: &CertificateConfig, error: impl Display) -> Error {
+    let path = cert_config.key_credential.as_ref();
+    let path = path.or(cert_config.key_path.as_ref());
+    let path = path.map(|path| path.display().to_string());
+    Error::Key(format!(
+        "failed to write key to {}: {error}",
+        path.unwrap_or_default()
+    ))
+}
+
+fn cert_write_error(cert_config: &CertificateConfig, error: impl Display) -> Error {
+    Error::Certificate(format!(
+        "failed to write certificate to {}: {error}",
+        cert_config.cert_path.display()
+    ))
 }
 
 async fn pre_publish_dane(
@@ -562,6 +589,8 @@ async fn pre_publish_dane(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
     use hickory_proto::op::{Message, UpdateMessage};
@@ -677,6 +706,8 @@ pre_publish = true
                 expected[0].to_rdata_string(),
                 "the record isn't that of the pending key"
             );
+            let metadata = fs::metadata(&pending.pending_key_path).unwrap();
+            assert_eq!(metadata.permissions().mode() & 0o7777, KEY_MODE);
             keys.push(dir.pending_key());
         }
         assert!(keys[0] == keys[1], "the second run made another key");
@@ -736,5 +767,58 @@ pre_publish = true
         )
         .unwrap();
         assert!(state.pending_rotations["mail"].ttl_expired());
+    }
+
+    /// A certificate `mail` whose files are in `directory`, with `settings`
+    /// among its own.
+    fn certificate(directory: &Path, settings: &str) -> CertificateConfig {
+        let directory = directory.display();
+        toml::from_str(&format!(
+            "name = \"mail\"\n\
+             domains = [\"mail.example.com\"]\n\
+             key_path = \"{directory}/mail.key\"\n\
+             cert_path = \"{directory}/mail.pem\"\n\
+             {settings}"
+        ))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn leaves_the_old_pair_when_the_new_one_cant_be_written() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = certificate(directory.path(), "");
+        let (key_path, cert_path) = (config.key_path.clone().unwrap(), config.cert_path.clone());
+        let attributes = Attributes::mode(KEY_MODE);
+        let key = CertKeyPair::generate(&config.key_type).unwrap();
+        for old_key in [None, Some("old key")] {
+            if let Some(old_key) = old_key {
+                fs::write(&key_path, old_key).unwrap();
+            }
+            let staged_key = stage_key(&key, &config, &attributes).await.unwrap();
+            let staged_cert = Staged::new(&cert_path, b"new", &attributes).unwrap();
+            // A directory can't be replaced by a file, so the second rename fails.
+            fs::create_dir(&cert_path).unwrap();
+            let error = put_in_place(Some(staged_key), staged_cert, &config).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .starts_with("certificate error: failed to write certificate to "),
+                "{error}"
+            );
+            assert_eq!(
+                fs::read_to_string(&key_path).ok().as_deref(),
+                old_key,
+                "the key that was there, if any, is there again when its certificate can't follow"
+            );
+            fs::remove_dir(&cert_path).unwrap();
+            let left = fs::read_dir(directory.path()).unwrap().count();
+            assert_eq!(left, usize::from(old_key.is_some()), "no temporary file");
+        }
+
+        let staged_key = stage_key(&key, &config, &attributes).await.unwrap();
+        let staged_cert = Staged::new(&cert_path, b"new", &attributes).unwrap();
+        put_in_place(Some(staged_key), staged_cert, &config).unwrap();
+        assert_eq!(fs::read_to_string(&key_path).unwrap(), key.to_pem());
+        assert_eq!(fs::read_to_string(&cert_path).unwrap(), "new");
     }
 }

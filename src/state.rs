@@ -5,6 +5,10 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::files::{self, Attributes};
+
+/// The mode of the state file, which certforge alone reads.
+const STATE_MODE: u32 = 0o600;
 
 /// Persistent state for tracking pre-publication and pending operations.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -51,11 +55,10 @@ impl State {
 
     /// Save state to the state directory.
     pub fn save(&self, state_dir: &Path) -> Result<()> {
-        std::fs::create_dir_all(state_dir)?;
         let path = state_dir.join("state.json");
         let data = serde_json::to_string_pretty(self)
             .map_err(|e| Error::State(format!("failed to serialize state: {e}")))?;
-        std::fs::write(&path, data)?;
-        Ok(())
+        files::write(&path, data.as_bytes(), &Attributes::mode(STATE_MODE))
+            .map_err(|e| Error::State(format!("failed to write {}: {e}", path.display())))
     }
 }

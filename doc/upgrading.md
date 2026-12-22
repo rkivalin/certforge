@@ -77,6 +77,20 @@ Newest first.
   place of `pkix-ta`. Then run `sudo certforge dane-publish`, which puts
   the right record in place of the wrong one: a renewal does it only once
   the certificate is due.
+- **Files are replaced, not written in place**
+  ([How the files are written](production.md#how-the-files-are-written)).
+  A certificate or a key that is mounted into a container or a unit as a
+  single file, such as with `-v …/mail.pem:/etc/ssl/mail.pem` or
+  `BindReadOnlyPaths=`, keeps the old contents after a renewal: mount its
+  directory instead. Replace a hard link to one with a symbolic link, and
+  an access control list on one with a default list on its directory, which
+  new files get.
+- **`key_owner`, `key_group`, `cert_owner` and `cert_group` with a name that
+  the system doesn't have** fail a renewal before it orders a certificate.
+  0.x wrote the certificate first.
+- **The state file and encrypted credentials have the mode `0600`**, in
+  place of what the umask gave them. Whatever reads them as another user
+  than root needs another way.
 - **`certforge --version` prints the version**, which 0.x had no option
   for.
 - **The source has no `PKGBUILD` and no `debian` folder any more**, and no

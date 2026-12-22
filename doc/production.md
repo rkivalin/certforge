@@ -50,8 +50,9 @@ no path of the configuration can be there.
 | [`key_path`](configuration.md#certificatekey_path)          | `0600`        | when a key is made                    |
 | [`cert_path`](configuration.md#certificatecert_path)        | `0644`        | at each renewal                       |
 | [`account_key_path`](configuration.md#acmeaccount_key_path) | `0600`        | when the account is registered        |
-| `/var/lib/certforge/state.json`                             | by the umask  | at a renewal or a key rotation        |
+| `/var/lib/certforge/state.json`                             | `0600`        | at a renewal or a key rotation        |
 | `/var/lib/certforge/pending/<name>.key`                     | `0600`        | when a key rotation starts            |
+| [Encrypted credentials](#encrypted-credentials)             | `0600`        | as the plain file in their place is   |
 
 The modes of the key and of the certificate are defaults, which
 [`key_mode`](configuration.md#certificatekey_mode) and
@@ -59,7 +60,8 @@ The modes of the key and of the certificate are defaults, which
 `key_owner`, `key_group`, `cert_owner` and `cert_group` set their owners.
 certforge sets them each time `renew` or `issue` runs, on the files that
 exist, before it looks at renewals, and again when it writes the files. A
-change made to them by other means lasts until the next run.
+change made to them by other means lasts until the next run. An owner or a
+group that isn't set stays as it is when a file is replaced.
 
 A service that reads its key as a user of its own needs the key readable
 by its group, and the directories on the way to it open to that user:
@@ -83,6 +85,31 @@ key_mode = "0640"
 key_group = "postfix"
 cert_path = "/etc/certforge/certs/mail.pem"
 ```
+
+### How the files are written
+
+certforge never changes a file in place. It writes the new one next to it,
+as `.mail.key.certforge-` and six random characters for `mail.key`, sets its
+owner and its mode, writes it to the disk, and only then renames it over the
+old one. Until it has its owner and its mode, the file is empty and open to
+certforge alone. So a service that reads a file finds the old one or the
+new one, whole, and a full disk or a run that is killed leaves the old one.
+
+- A new certificate and a new key are both written before either is
+  renamed, the key first and the certificate right after it. When the
+  second rename fails, certforge puts the old key back. A service that
+  loads the two in the instant between the renames gets a pair that doesn't
+  match: reload it with a [hook](#hooks), which runs after both. A renewal
+  that keeps its key replaces the certificate alone.
+- A run that is killed can leave a temporary file behind, whose mode is no
+  wider than that of the file it was for. certforge removes it when it next
+  writes that file.
+- certforge needs to write to the directory of each file. Where a path is a
+  symbolic link, it replaces the file that the link points to.
+- The new file is another file under the same name. A hard link to the old
+  one, or a mount of that one file, as into a container, keeps the old
+  contents: mount the directory. An access control list of the old file is
+  gone too: set it as the default of the directory, with `setfacl -d`.
 
 ## Encrypted credentials
 

@@ -77,8 +77,8 @@ printed by `issue`.
 | `DNS update failed: TCP connection failed: …`, `… request timed out` | The server doesn't answer on TCP at its [`port`](configuration.md#dnsnameport). |
 | `credential … not found at …` | A file of a TSIG secret is missing or can't be read. A missing account or key file is no error: certforge makes a new one. |
 | `systemd-creds failed: systemd-creds decrypt … failed: …` | A credential can't be decrypted: it was encrypted on another host, or under another file name ([Encrypted credentials](production.md#encrypted-credentials)). |
-| `config error: user '…' not found`, `… group '…' not found` | A user or a group of [`key_owner`](configuration.md#certificatekey_owner) and its siblings that the system doesn't have. The certificate and the key are written, but not their TLSA records, and no hook runs: once the name is fixed, publish the records with `dane-publish` and reload the services by hand. |
-| `certificate error: failed to write certificate to …`, `key error: failed to write key to …` | The path can't be written, as under `/home`, which the service can't reach ([The user it runs as](production.md#the-user-it-runs-as)). |
+| `config error: user '…' not found`, `… group '…' not found` | A user or a group of [`key_owner`](configuration.md#certificatekey_owner) and its siblings that the system doesn't have. Nothing is ordered or written: fix the name, and the next run renews the certificate. |
+| `certificate error: failed to write certificate to …`, `key error: failed to write key to …` | The path can't be written, as under `/home`, which the service can't reach ([The user it runs as](production.md#the-user-it-runs-as)), or on a full disk. The certificate and the key are as they were. `Device or resource busy` is a file that is a mount of its own: mount its directory instead ([How the files are written](production.md#how-the-files-are-written)). |
 
 When a challenge fails, look at the challenge:
 

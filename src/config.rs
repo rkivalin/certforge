@@ -352,8 +352,7 @@ pub struct CertificateConfig {
     /// The user that owns the file of `key_path`, by name: `"root"`. Without
     /// it, the owner stays as it is. `config-check` doesn't look the name up:
     /// a user that the system doesn't have is logged as a warning at each run,
-    /// and fails a renewal once its certificate is written, before its TLSA
-    /// records and its hooks.
+    /// and fails a renewal before anything is ordered or written.
     #[serde(default)]
     pub key_owner: Option<String>,
     /// The group of the file of `key_path`, by name: `"postfix"`. Without it,

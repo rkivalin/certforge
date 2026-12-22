@@ -68,6 +68,9 @@ async-trait = "0.1"
 # Unix permissions
 libc = "0.2"
 
+# Files written under a temporary name
+tempfile = "3"
+
 # systemd D-Bus
 zbus = "5"
 

@@ -2,6 +2,7 @@ use std::path::Path;
 
 use crate::config::{self, CertificateConfig};
 use crate::error::{Error, Result};
+use crate::files::Attributes;
 
 /// The mode of the file of a certificate's key when `key_mode` doesn't set it.
 pub const KEY_MODE: u32 = 0o600;
@@ -9,27 +10,56 @@ pub const KEY_MODE: u32 = 0o600;
 /// The mode of the file of a certificate when `cert_mode` doesn't set it.
 pub const CERT_MODE: u32 = 0o644;
 
-/// Apply configured file permissions (mode, owner, group) to a path.
-/// Only makes system calls when the current state differs from the desired state.
-/// In dry_run mode, logs what would change without applying.
-/// Skips if the file does not exist.
-#[cfg(unix)]
-pub fn apply(
-    path: &Path,
+/// The mode, the owner and the group that the file of `key_path` of a
+/// certificate is to have. Fails when the system doesn't have the user or the
+/// group, unless the certificate has no `key_path`.
+pub fn of_key(cert_config: &CertificateConfig) -> Result<Attributes> {
+    if cert_config.key_path.is_none() {
+        return Ok(Attributes::mode(KEY_MODE));
+    }
+    resolve(
+        cert_config.key_mode.as_deref(),
+        KEY_MODE,
+        cert_config.key_owner.as_deref(),
+        cert_config.key_group.as_deref(),
+    )
+}
+
+/// The mode, the owner and the group that the file of a certificate is to
+/// have. Fails when the system doesn't have the user or the group.
+pub fn of_cert(cert_config: &CertificateConfig) -> Result<Attributes> {
+    resolve(
+        cert_config.cert_mode.as_deref(),
+        CERT_MODE,
+        cert_config.cert_owner.as_deref(),
+        cert_config.cert_group.as_deref(),
+    )
+}
+
+fn resolve(
     mode: Option<&str>,
     default_mode: u32,
     owner: Option<&str>,
     group: Option<&str>,
-    dry_run: bool,
-) -> Result<()> {
+) -> Result<Attributes> {
+    Ok(Attributes {
+        mode: mode.map_or(Ok(default_mode), config::parse_mode)?,
+        uid: owner.map(resolve_uid).transpose()?,
+        gid: group.map(resolve_gid).transpose()?,
+    })
+}
+
+/// Apply file permissions (mode, owner, group) to a path.
+/// Only makes system calls when the current state differs from the desired state.
+/// In dry_run mode, logs what would change without applying.
+/// Skips if the file does not exist.
+#[cfg(unix)]
+fn apply(path: &Path, desired: &Attributes, dry_run: bool) -> Result<()> {
     if !path.exists() {
         return Ok(());
     }
 
-    let desired_mode = match mode {
-        Some(s) => config::parse_mode(s)?,
-        None => default_mode,
-    };
+    let desired_mode = desired.mode;
 
     // Check and apply mode
     use std::os::unix::fs::PermissionsExt;
@@ -45,19 +75,13 @@ pub fn apply(
     }
 
     // Check and apply ownership
-    if owner.is_some() || group.is_some() {
+    if desired.uid.is_some() || desired.gid.is_some() {
         use std::os::unix::fs::MetadataExt;
         let current_uid = metadata.uid();
         let current_gid = metadata.gid();
 
-        let desired_uid = match owner {
-            Some(name) => Some(resolve_uid(name)?),
-            None => None,
-        };
-        let desired_gid = match group {
-            Some(name) => Some(resolve_gid(name)?),
-            None => None,
-        };
+        let desired_uid = desired.uid;
+        let desired_gid = desired.gid;
 
         let uid_changed = desired_uid.is_some_and(|u| u != current_uid);
         let gid_changed = desired_gid.is_some_and(|g| g != current_gid);
@@ -85,28 +109,14 @@ pub fn apply(
     Ok(())
 }
 
-/// Ensure file permissions for a certificate's key and cert files.
+/// Ensure file permissions for the key and cert files that a certificate has.
 pub fn ensure_permissions(cert_config: &CertificateConfig, dry_run: bool) -> Result<()> {
     #[cfg(unix)]
     {
         if let Some(key_path) = &cert_config.key_path {
-            apply(
-                key_path,
-                cert_config.key_mode.as_deref(),
-                KEY_MODE,
-                cert_config.key_owner.as_deref(),
-                cert_config.key_group.as_deref(),
-                dry_run,
-            )?;
+            apply(key_path, &of_key(cert_config)?, dry_run)?;
         }
-        apply(
-            &cert_config.cert_path,
-            cert_config.cert_mode.as_deref(),
-            CERT_MODE,
-            cert_config.cert_owner.as_deref(),
-            cert_config.cert_group.as_deref(),
-            dry_run,
-        )?;
+        apply(&cert_config.cert_path, &of_cert(cert_config)?, dry_run)?;
     }
     Ok(())
 }

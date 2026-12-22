@@ -2,6 +2,8 @@ use std::path::Path;
 use tokio::process::Command;
 
 use crate::error::{Error, Result};
+use crate::files::{Attributes, Staged};
+use crate::permissions::KEY_MODE;
 
 /// Load a secret from either a systemd encrypted credential file or a plain file.
 ///
@@ -43,19 +45,45 @@ async fn decrypt_credential(path: &Path) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-/// Encrypt data and write it to an encrypted credential file.
+/// Writes a secret beside the file that [`load_secret`] reads it from, which
+/// [`Staged::commit`] then puts in its place.
 ///
-/// Credentials are not bound to a specific name, allowing services to
-/// load them under any credential name via LoadCredentialEncrypted=.
-pub async fn encrypt_credential(data: &[u8], path: &Path) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+/// If `credential` is set, the secret is encrypted via `systemd-creds encrypt`
+/// and only the owner of the file may read it. If only `path` is set, it is
+/// written as it is, with `attributes`.
+pub async fn stage_secret(
+    secret: &[u8],
+    credential: Option<&Path>,
+    path: Option<&Path>,
+    attributes: &Attributes,
+) -> Result<Staged> {
+    if let Some(cred_path) = credential {
+        let encrypted = encrypt_credential(secret, cred_path).await?;
+        Ok(Staged::new(
+            cred_path,
+            &encrypted,
+            &Attributes::mode(KEY_MODE),
+        )?)
+    } else if let Some(file_path) = path {
+        Ok(Staged::new(file_path, secret, attributes)?)
+    } else {
+        Err(Error::Config(
+            "neither credential nor path configured".into(),
+        ))
     }
+}
+
+/// Encrypt data as the credential that the file at `path` is to hold, whose
+/// name is the name of the file.
+async fn encrypt_credential(data: &[u8], path: &Path) -> Result<Vec<u8>> {
+    let mut name = std::ffi::OsString::from("--name=");
+    name.push(path.file_name().unwrap_or_default());
 
     let mut child = Command::new("systemd-creds")
         .arg("encrypt")
+        .arg(name)
         .arg("-")
-        .arg(path)
+        .arg("-")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -78,5 +106,5 @@ pub async fn encrypt_credential(data: &[u8], path: &Path) -> Result<()> {
         )));
     }
 
-    Ok(())
+    Ok(output.stdout)
 }

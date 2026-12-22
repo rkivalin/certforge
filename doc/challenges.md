@@ -254,10 +254,10 @@ location /.well-known/acme-challenge/ {
 }
 ```
 
-certforge writes the files with the umask that it runs with, `0022` under
-systemd, so a web server that runs as a user of its own can read them. Run
-by hand with a stricter umask, it writes files that such a web server can't
-read.
+certforge writes the files with the mode `0644`, so a web server that runs
+as a user of its own can read them. The directories that it creates have
+the mode that the umask gives, `0755` under systemd. Run by hand with a
+stricter umask, it creates directories that such a web server can't enter.
 
 ## TLS-ALPN-01
 

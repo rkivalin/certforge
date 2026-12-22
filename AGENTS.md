@@ -48,12 +48,12 @@ problem removes its entry, and the pointers to it, in the same commit.
   on disk, a new one, or a rotated one, whose TLSA records `pre_publish`
   publishes a run ahead), places the order through `acme.rs`, which wraps
   instant-acme and keeps the account, answers the challenges with the
-  solvers of `solver/`, and then writes the certificate and the key, sets
-  their modes and owners (`permissions.rs`), publishes the TLSA records
-  (`dane.rs`) and runs the hooks (`hooks.rs`). `state.rs` keeps a key
-  rotation, whose records are still to be published or wait for the TTL of
-  the old ones, in `state.json` in the state directory, with its key in
-  `pending/`, until the certificate is issued.
+  solvers of `solver/`, and then writes the certificate and the key
+  (`files.rs`) with their modes and owners (`permissions.rs`), publishes
+  the TLSA records (`dane.rs`) and runs the hooks (`hooks.rs`). `state.rs`
+  keeps a key rotation, whose records are still to be published or wait for
+  the TTL of the old ones, in `state.json` in the state directory, with its
+  key in `pending/`, until the certificate is issued.
 - `solver/` has a file for each challenge: `dns01.rs` adds and removes the
   TXT record, `http01.rs` serves the token from a server of its own or
   writes it under a webroot, and `tls_alpn01.rs` answers on TLS.
@@ -62,7 +62,9 @@ problem removes its entry, and the pointers to it, in the same commit.
   DNS client, and `dns/tlsa.rs` computes and formats a TLSA record.
 - `keys.rs` generates and reads the keys of certificates, ECDSA only.
   `credentials.rs` reads a secret from its file, or with
-  `systemd-creds decrypt` from an encrypted credential, and encrypts one.
+  `systemd-creds decrypt` from an encrypted credential, and writes one.
+  `files.rs` writes every file that a run writes: under a temporary name,
+  with its mode and owner, and then renamed into its place.
   `hooks.rs` reloads or restarts a unit through systemd's D-Bus API, if
   the unit is active, or runs a command. `error.rs` has the kinds of
   error, with the words that start their messages.
@@ -112,16 +114,16 @@ cargo run -- -c examples/config.toml config-check
 - `cargo test` needs Rust and nothing else: no network, no root and no
   systemd. It covers reading and checking the configuration (`config.rs`,
   with configurations written in the tests), TLSA records (`dns/tlsa.rs`),
-  keys (`keys.rs`), reading a certificate (`certs.rs`), the form of the
-  log (`logging.rs`, and `tests/logging.rs` with files in place of the
-  journal's stream), the TLS-ALPN-01 solver (`solver/tls_alpn01.rs`, with
+  keys (`keys.rs`), reading a certificate (`certs.rs`), writing the files
+  of a run (`files.rs`, `renew.rs`), the form of the log (`logging.rs`, and
+  `tests/logging.rs` with files in place of the journal's stream), the TLS-ALPN-01 solver (`solver/tls_alpn01.rs`, with
   handshakes on loopback), the dynamic updates that are sent
   (`dns/update.rs`, to a listener on loopback that takes any), the key that
   a key rotation keeps between runs (`renew.rs`), `--version`, and the
   reference, against `doc/` and `examples/config.toml`.
   No test reaches an ACME server or a DNS server, or runs a renewal,
-  another solver, a hook, `systemd-creds` or a change of a file's mode: a
-  change to those is tried against the CA and the DNS server below.
+  another solver, a hook or `systemd-creds`: a change to those is tried
+  against the CA and the DNS server below.
 - `config-check`, `status` and `--dry-run dane-publish` read files and do
   nothing else, so they run anywhere, with `-c` and `--state-dir` pointing
   at files of your own. `renew`, `issue` and `account` reach the CA, even

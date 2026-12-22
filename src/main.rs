@@ -6,6 +6,7 @@ mod credentials;
 mod dane;
 mod dns;
 mod error;
+mod files;
 mod hooks;
 mod keys;
 mod logging;
