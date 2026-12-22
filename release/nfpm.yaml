@@ -10,7 +10,7 @@ version_schema: none
 release: 1
 section: admin
 priority: optional
-maintainer: Roman Kivalin <roman@shl.dev>
+maintainer: Roman Kivalin <roman@kivalin.dev>
 description: ACME certificate manager with DANE and systemd integration
 homepage: https://github.com/rkivalin/certforge
 license: MIT
@@ -53,7 +53,7 @@ contents:
       mode: 0644
 
 archlinux:
-  packager: Roman Kivalin <roman@shl.dev>
+  packager: Roman Kivalin <roman@kivalin.dev>
 
 overrides:
   deb:
