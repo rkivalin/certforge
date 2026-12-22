@@ -162,7 +162,9 @@ fn print_status(config: &config::Config, name_filter: Option<&str>) {
                     "  Expires: {} ({days} days)",
                     info.not_after.format("%Y-%m-%d %H:%M UTC")
                 );
-                if info.expires_within_days(cert_config.renew_before_days) {
+                if let Some(change) = info.name_change(&cert_config.domains) {
+                    println!("  Status: NEEDS RENEWAL (domains changed: {change})");
+                } else if info.expires_within_days(cert_config.renew_before_days) {
                     println!("  Status: NEEDS RENEWAL");
                 } else {
                     println!("  Status: OK");

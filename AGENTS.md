@@ -46,17 +46,18 @@ problem removes its entry, and the pointers to it, in the same commit.
   DNS-01 solver, that no DANE usage names an authority. Each type of a table
   has `deny_unknown_fields`, so that a key that it doesn't have is refused.
 - `renew.rs` is a run of `renew` or `issue`. For each certificate, it
-  decides whether it is due (`certs.rs`) and which key it gets (the one
-  on disk, a new one, or a rotated one, whose TLSA records `pre_publish`
-  publishes a run ahead), places the order through `acme.rs`, which wraps
-  instant-acme and keeps the account, answers the challenges with the
-  solvers of `solver/`, and then writes the certificate and the key
-  (`files.rs`) with their modes and owners (`permissions.rs`), publishes
-  the TLSA records (`dane.rs`) and runs the hooks (`hooks.rs`). What fails
-  doesn't stop the rest, and the run ends with an error that names it all.
-  `state.rs` keeps a key rotation, whose records are still to be published
-  or wait for the TTL of the old ones, in `state.json` in the state
-  directory, with its key in `pending/`, until the certificate is issued.
+  decides whether it is due, by its expiry and its names (`certs.rs`), and
+  which key it gets (the one on disk, a new one, or a rotated one, whose
+  TLSA records `pre_publish` publishes a run ahead), places the order
+  through `acme.rs`, which wraps instant-acme and keeps the account, answers
+  the challenges with the solvers of `solver/`, and then writes the
+  certificate and the key (`files.rs`) with their modes and owners
+  (`permissions.rs`), publishes the TLSA records (`dane.rs`) and runs the
+  hooks (`hooks.rs`). What fails doesn't stop the rest, and the run ends
+  with an error that names it all. `state.rs` keeps a key rotation, whose
+  records are still to be published or wait for the TTL of the old ones, in
+  `state.json` in the state directory, with its key in `pending/`, until the
+  certificate is issued.
 - `solver/` has a file for each challenge: `dns01.rs` adds and removes the
   TXT record, `http01.rs` serves the token from a server of its own or
   writes it under a webroot, and `tls_alpn01.rs` answers on TLS.

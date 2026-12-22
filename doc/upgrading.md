@@ -95,6 +95,11 @@ Newest first.
   certforge` after the upgrade, and correct what `systemctl status certforge`
   shows, such as a hook for a service that isn't there any more, which 0.x
   only logged.
+- **A certificate whose names aren't those of its `domains` is renewed at the
+  next run.** 0.x waited for its expiry. `sudo certforge status` of the new
+  version shows such a certificate as `NEEDS RENEWAL (domains changed: …)`:
+  make sure that every name in `domains` still passes its challenge, or
+  remove it.
 - **`dane-check` exits with the status 1 for a certificate that has no
   file**, whose records it can't check. 0.x passed over it.
 - **A key that certforge doesn't know is refused.** 0.x ignored a misspelled

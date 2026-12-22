@@ -211,11 +211,14 @@ async fn renew_certificate(
     // Check if existing certificate needs renewal
     if !force && let Ok(cert) = CertInfo::load(&cert_config.cert_path) {
         let days = cert.days_until_expiry();
-        if !cert.expires_within_days(cert_config.renew_before_days) {
+        if let Some(change) = cert.name_change(&cert_config.domains) {
+            tracing::info!(name = %cert_config.name, %change, "domains changed, renewing");
+        } else if !cert.expires_within_days(cert_config.renew_before_days) {
             tracing::info!(name = %cert_config.name, days_remaining = days, "certificate does not need renewal");
             return Ok(None);
+        } else {
+            tracing::info!(name = %cert_config.name, days_remaining = days, "certificate expiring soon, renewing");
         }
-        tracing::info!(name = %cert_config.name, days_remaining = days, "certificate expiring soon, renewing");
     }
 
     let cert_attributes = permissions::of_cert(cert_config)?;
@@ -958,6 +961,33 @@ pre_publish = true
             .await
             .err()
             .map(|error| error.to_string())
+    }
+
+    #[tokio::test]
+    async fn renews_a_certificate_whose_domains_changed() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let ca = TestCa::default();
+        let with =
+            |domains: &str| config(directory, &MAIL.replace("\"mail.example.com\"", domains));
+        let steps = [
+            ("\"mail.example.com\"", 1),
+            ("\"mail.example.com\"", 1),
+            ("\"mail.example.com\", \"imap.example.com\"", 2),
+            ("\"imap.example.com\", \"mail.example.com\"", 2),
+            ("\"imap.example.com\"", 3),
+            ("\"imap.example.com\"", 3),
+        ];
+        for (domains, orders) in steps {
+            assert_eq!(renew(&ca, &with(domains), directory).await, None);
+            assert_eq!(
+                ca.orders().len(),
+                orders,
+                "certificates issued so far, after a run with the domains {domains}"
+            );
+        }
+        let san = CertInfo::load(&directory.join("mail.pem")).unwrap().san;
+        assert_eq!(san, ["imap.example.com"]);
     }
 
     #[tokio::test]

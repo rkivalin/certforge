@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+use std::net::IpAddr;
 use std::path::Path;
 use x509_parser::prelude::*;
 
@@ -13,6 +15,27 @@ pub struct CertInfo {
     pub san: Vec<String>,
     /// SubjectPublicKeyInfo DER bytes
     pub spki_der: Vec<u8>,
+}
+
+/// How the names of a certificate differ from those that it is to have.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NameChange {
+    /// The names that the certificate doesn't have yet.
+    pub added: Vec<String>,
+    /// The names that the certificate has and isn't to have.
+    pub removed: Vec<String>,
+}
+
+impl std::fmt::Display for NameChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let lists = [("added", &self.added), ("removed", &self.removed)];
+        let lists: Vec<String> = lists
+            .into_iter()
+            .filter(|(_, names)| !names.is_empty())
+            .map(|(what, names)| format!("{what} {}", names.join(", ")))
+            .collect();
+        f.write_str(&lists.join("; "))
+    }
 }
 
 impl CertInfo {
@@ -53,6 +76,18 @@ impl CertInfo {
         })
     }
 
+    /// How the names of the certificate differ from `domains`, if they do.
+    /// Neither the order nor the case of the names matters, nor the form of an
+    /// IP address.
+    pub fn name_change(&self, domains: &[String]) -> Option<NameChange> {
+        let has: BTreeSet<String> = self.san.iter().map(|name| canonical(name)).collect();
+        let wants: BTreeSet<String> = domains.iter().map(|name| canonical(name)).collect();
+        (has != wants).then(|| NameChange {
+            added: wants.difference(&has).cloned().collect(),
+            removed: has.difference(&wants).cloned().collect(),
+        })
+    }
+
     /// Check if the certificate expires within the given number of days.
     /// Uses rounded day count so that renew_before_days = 3 triggers
     /// renewal when days_until_expiry() reports 3 or less.
@@ -72,6 +107,14 @@ impl CertInfo {
         } else {
             (secs - half_day) / 86400
         }
+    }
+}
+
+/// The one form of a name or an IP address that others are compared in.
+fn canonical(name: &str) -> String {
+    match name.parse::<IpAddr>() {
+        Ok(address) => address.to_string(),
+        Err(_) => name.trim_end_matches('.').to_ascii_lowercase(),
     }
 }
 
@@ -129,6 +172,73 @@ mod tests {
         assert!(info.san.contains(&"test.example.com".to_string()));
         assert!(!info.spki_der.is_empty());
         assert!(info.days_until_expiry() > 0);
+    }
+
+    #[test]
+    fn finds_a_change_of_the_names() {
+        let certificate = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|&name| name.to_owned()).collect();
+            let key = rcgen::KeyPair::generate().unwrap();
+            CertInfo::from_pem(&crate::test_ca::issue_for(&names, &key, 90)).unwrap()
+        };
+        let change = |has: &[&str], wants: &[&str]| {
+            let wants: Vec<String> = wants.iter().map(|&name| name.to_owned()).collect();
+            let change = certificate(has).name_change(&wants);
+            change.map(|change| change.to_string())
+        };
+        let has = [
+            "a.example.com",
+            "*.example.com",
+            "203.0.113.1",
+            "2001:db8::1",
+        ];
+        for same in [
+            has,
+            [
+                "2001:db8::1",
+                "203.0.113.1",
+                "*.example.com",
+                "a.example.com",
+            ],
+            [
+                "A.Example.com",
+                "*.EXAMPLE.com",
+                "203.0.113.1",
+                "2001:0DB8:0:0::1",
+            ],
+        ] {
+            assert_eq!(change(&has, &same), None, "{same:?} are the same names");
+        }
+        let changes: [(&[&str], &[&str], &str); 5] = [
+            (
+                &["a.example.com"],
+                &["a.example.com", "B.example.com"],
+                "added b.example.com",
+            ),
+            (
+                &["a.example.com", "b.example.com"],
+                &["a.example.com"],
+                "removed b.example.com",
+            ),
+            (
+                &["a.example.com"],
+                &["b.example.com", "c.example.com"],
+                "added b.example.com, c.example.com; removed a.example.com",
+            ),
+            (
+                &["example.com"],
+                &["*.example.com"],
+                "added *.example.com; removed example.com",
+            ),
+            (
+                &["203.0.113.1"],
+                &["203.0.113.1", "2001:db8::1"],
+                "added 2001:db8::1",
+            ),
+        ];
+        for (has, wants, expected) in changes {
+            assert_eq!(change(has, wants).as_deref(), Some(expected));
+        }
     }
 
     #[test]

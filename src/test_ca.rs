@@ -181,7 +181,7 @@ fn issue(names: &[String], csr: &[u8]) -> String {
 }
 
 /// The certificate for `names` and `key` that expires in `days`, as PEM.
-fn issue_for(names: &[String], key: &impl PublicKeyData, days: u64) -> String {
+pub fn issue_for(names: &[String], key: &impl PublicKeyData, days: u64) -> String {
     let issuer_key = KeyPair::generate().unwrap();
     let issuer = CertificateParams::default().self_signed(&issuer_key);
     let expiry = chrono::Utc::now() + chrono::Days::new(days);

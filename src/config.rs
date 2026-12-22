@@ -314,8 +314,9 @@ pub struct CertificateConfig {
     ///
     /// Write names in lower case and IPv6 addresses in their shortest form, as
     /// the CA writes them back: certforge matches each challenge of the CA to
-    /// its domain by comparing the two. A change takes effect when the
-    /// certificate is next renewed, or at once with `certforge issue`.
+    /// its domain by comparing the two. When the names differ from those of
+    /// the certificate, in more than their order or their case, the next run
+    /// renews it.
     #[cfg_attr(test, schemars(length(min = 1)))]
     pub domains: Vec<String>,
 

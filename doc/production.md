@@ -14,10 +14,11 @@ starts. Each run:
 1. sets the mode, the owner and the group of the key and certificate files
    that exist ([Files and permissions](#files-and-permissions));
 2. loads the ACME account, or registers one if its file doesn't exist;
-3. renews each certificate that has no file yet or that expires within
-   [`renew_before_days`](configuration.md#certificaterenew_before_days),
-   30 days by default, one after the other, each with its TLSA records and
-   its inline hooks;
+3. renews each certificate that has no file yet, that expires within
+   [`renew_before_days`](configuration.md#certificaterenew_before_days), 30
+   days by default, or whose names aren't those of its
+   [`domains`](configuration.md#certificatedomains), one after the other,
+   each with its TLSA records and its inline hooks;
 4. runs the named hooks that the renewals triggered.
 
 A certificate that wasn't renewed is tried again at the next run, the next
@@ -27,8 +28,17 @@ days of runs before the certificate expires. A shorter certificate needs a
 shorter window, about a third of its life, and perhaps a timer that runs
 more often ([The systemd units](configuration.md#the-systemd-units)).
 
-A certificate isn't renewed because its configuration changed, such as its
-domains: `sudo certforge issue --name mail` renews it at once.
+After a change of `domains`, the next run renews the certificate, and logs
+`domains changed, renewing` with the names that were added and removed.
+Until then, `sudo certforge status` says the same:
+
+```
+  Status: NEEDS RENEWAL (domains changed: added imap.example.com)
+```
+
+A change of another setting, such as `key_type` or `profile`, waits for the
+next renewal. `sudo certforge issue --name mail` renews a certificate at
+once.
 
 ## The user it runs as
 
@@ -256,8 +266,9 @@ To notice more than the service does:
 - `journalctl -u certforge -p err` lists what went wrong, and a monitoring
   system that reads the journal can alert on it.
 - `sudo certforge status` says `NEEDS RENEWAL` for a certificate whose time
-  has come. After the day's run, that is a certificate that failed, or one
-  whose key rotation waits for its TLSA records.
+  has come or whose `domains` changed. After the day's run, that is a
+  certificate that failed, or one whose key rotation waits for its TLSA
+  records.
 - A check from the outside on the certificate that a service presents,
   and on its expiry, covers a hook that didn't reload the service too.
 - `certforge dane-check` exits with the status 1 when a TLSA record is

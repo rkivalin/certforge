@@ -276,8 +276,9 @@ wildcard, `"*.example.com"`, needs DNS-01, and an address, such as
 
 Write names in lower case and IPv6 addresses in their shortest form, as
 the CA writes them back: certforge matches each challenge of the CA to its
-domain by comparing the two. A change takes effect when the certificate is
-next renewed, or at once with `certforge issue`.
+domain by comparing the two. When the names differ from those of the
+certificate, in more than their order or their case, the next run renews
+it.
 
 ### `certificate.key_type`
 
@@ -501,15 +502,17 @@ The options come before the command, as in `certforge --dry-run renew`.
 The commands:
 
 - `renew [--name NAME] [--force]`: renews each certificate that has none
-  yet or whose time has come, then runs the hooks that the renewals
-  triggered. `--name` takes one certificate only, and `--force` renews it
-  whether or not its time has come. The timer runs `renew`.
+  yet, whose time has come or whose `domains` changed, then runs the hooks
+  that the renewals triggered. `--name` takes one certificate only, and
+  `--force` renews it whether or not its time has come. The timer runs
+  `renew`.
 - `issue --name NAME`: renews a certificate now, as
   `renew --name NAME --force` does.
-- `status [--name NAME]`: shows each certificate with its domains, the
-  type of its key, whether the key rotates, the path of its file, when it
-  expires and its DANE blocks, and says `OK`, `NEEDS RENEWAL` or
-  `NOT ISSUED`. It reads the files and asks no server.
+- `status [--name NAME]`: shows each certificate with its domains, the type
+  of its key, whether the key rotates, the path of its file, when it expires
+  and its DANE blocks, and says `OK`, `NEEDS RENEWAL` or `NOT ISSUED`. When
+  its `domains` changed, it says so and which. It reads the files and asks
+  no server.
 - `dane-publish [--name NAME]`: publishes the TLSA records of the
   certificates as their files have them ([DANE](dane.md)).
 - `dane-check [--name NAME]`: compares the TLSA records that the DNS

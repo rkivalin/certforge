@@ -49,8 +49,9 @@ pub enum Command {
     /// Renew the certificates that are due, then run the hooks that they
     /// trigger
     ///
-    /// A certificate is due when its file is missing or can't be read, or when
-    /// it expires within its `renew_before_days`. After trying each of them, it
+    /// A certificate is due when its file is missing or can't be read, when it
+    /// expires within its `renew_before_days`, or when its names aren't those of
+    /// its `domains`. After trying each of them, it
     /// exits with 1 when a renewal, the TLSA records of a renewed certificate or
     /// a hook failed.
     Renew {
