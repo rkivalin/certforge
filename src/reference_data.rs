@@ -31,7 +31,7 @@ pub fn reference() -> Reference {
 
 /// The variables of the environment that certforge reads, itself or through
 /// the libraries that it uses.
-fn environment() -> [Variable; 6] {
+fn environment() -> [Variable; 7] {
     [
         Variable::new(
             "RUST_LOG",
@@ -41,7 +41,13 @@ fn environment() -> [Variable; 6] {
         ),
         Variable::new(
             "NO_COLOR",
-            "Set to anything but an empty string, turns off the colors of the log",
+            "Set to anything but an empty string, turns off the colors that the log has on a terminal",
+        ),
+        Variable::new(
+            "JOURNAL_STREAM",
+            "Set by systemd to the stream that takes the output of a service to the journal. When \
+             certforge writes to that stream, its log has the priorities of the journal and no \
+             time of its own",
         ),
         Variable::new(
             "SSL_CERT_FILE",

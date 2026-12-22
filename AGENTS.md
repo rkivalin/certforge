@@ -31,8 +31,14 @@ problem removes its entry, and the pointers to it, in the same commit.
   sets up logging, loads the configuration and runs a command. `status`,
   `config-check`, `dane-publish`, `dane-check` and `account` are there,
   and `renew` and `issue`, which is a forced renewal of one certificate,
-  are in `renew.rs`. There is no library crate and no `tests/`: the tests
-  are unit tests in the modules.
+  are in `renew.rs`. There is no library crate: the tests are unit tests
+  in the modules, but for `tests/logging.rs`, which runs the binary.
+- `logging.rs` writes the log, to the standard output, and the error that
+  ends a run, to the standard error. When `JOURNAL_STREAM` names the stream
+  by its device and inode, as systemd does for a service, each line starts
+  with the priority that the journal reads, `<3>` for an error, and has no
+  time, level or color. The log has colors on a terminal alone. What a
+  command prints as its result, with `println!`, isn't the log.
 - `config.rs` reads the configuration and checks it, as every command
   does when it loads it: what refers to what, that each DNS-01 name and
   TLSA name falls in a zone of its DNS client, that no IP address has a
@@ -71,8 +77,8 @@ problem removes its entry, and the pointers to it, in the same commit.
   Arch packages that `release/nfpm.yaml` describes, with the maintainer
   scripts of the `.deb` in `release/deb/`. It runs the tests again in the
   release build, on the build machine's platform only, so its build stage
-  copies `doc/` and `examples/` too, which the tests of the reference
-  read, and `.dockerignore` lets in only what the Dockerfile copies.
+  copies `tests/` too, and `doc/` and `examples/`, which the tests of the
+  reference read, and `.dockerignore` lets in only what the Dockerfile copies.
   `release/publish.sh` builds a release with it and publishes it, with the
   platforms that `release/publish.conf` names.
 - `.github/workflows/ci.yml` runs the checks and the tests in the job
@@ -105,8 +111,10 @@ cargo run -- -c examples/config.toml config-check
 - `cargo test` needs Rust and nothing else: no network, no root and no
   systemd. It covers reading and checking the configuration (`config.rs`,
   with configurations written in the tests), TLSA records (`dns/tlsa.rs`),
-  keys (`keys.rs`), reading a certificate (`certs.rs`), `--version`, and
-  the reference, against `doc/` and `examples/config.toml`.
+  keys (`keys.rs`), reading a certificate (`certs.rs`), the form of the
+  log (`logging.rs`, and `tests/logging.rs` with files in place of the
+  journal's stream), `--version`, and the reference, against `doc/` and
+  `examples/config.toml`.
   No test reaches an ACME server or a DNS server, or runs a renewal, a
   solver, a hook, `systemd-creds` or a change of a file's mode: a change to
   those is tried against the CA and the DNS server below.
@@ -141,10 +149,11 @@ reference pages of the docs on kivalin.dev. Three places make it:
   the JSON Schema of the types of `config.rs`; the command line, from
   `Cli::command()`, so the doc comments of `cli.rs` are the help that the
   reference shows, as `--help` does; the environment, a list written by
-  hand of `RUST_LOG`, `NO_COLOR`, `SSL_CERT_FILE`, `SSL_CERT_DIR`,
-  `DBUS_SYSTEM_BUS_ADDRESS` and `PATH`, which certforge reads itself or
-  through its libraries; and the guides, the pages of `doc/` that explain
-  them, `configuration.md`, `configuration.md#the-command-line` and
+  hand of `RUST_LOG`, `NO_COLOR`, `JOURNAL_STREAM`, `SSL_CERT_FILE`,
+  `SSL_CERT_DIR`, `DBUS_SYSTEM_BUS_ADDRESS` and `PATH`, which certforge
+  reads itself or through its libraries; and the guides, the pages of
+  `doc/` that explain them, `configuration.md`,
+  `configuration.md#the-command-line` and
   `configuration.md#the-environment`.
 - The types of `config.rs` derive the schema with schemars, among the
   dev-dependencies, under `cfg_attr(test, ...)`. The doc comment of a

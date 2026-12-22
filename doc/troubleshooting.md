@@ -8,6 +8,25 @@ journalctl -u certforge
 journalctl -u certforge -p err
 ```
 
+In the journal, each entry has the priority of its level, which `-p`
+selects by: `err` for `error`, `warning` for `warn`, `info`, and `debug`
+for `debug` and `trace`. `-p warning` shows the warnings and the errors. The
+entry holds neither the level nor a time of its own, as the journal keeps
+both:
+
+```
+certforge::renew: certificate renewal failed name=mail error=ACME error: API error: too many certificates (urn:ietf:params:acme:error:rateLimited)
+```
+
+A message of several lines is an entry for each line, all with the same
+priority. The `Error: …` that a run ends with when it can't start has the
+priority `err` too. Anywhere else, such as on a terminal or in a file, a
+line of the log starts with the time and the level instead:
+
+```
+2026-01-15T03:12:45.608277Z ERROR certforge::renew: certificate renewal failed name=mail error=ACME error: API error: too many certificates (urn:ietf:params:acme:error:rateLimited)
+```
+
 A renewal that fails is logged at `error` as `certificate renewal failed`,
 with the name of the certificate and, after `error=`, why. To see each step
 of a renewal, issue the certificate by hand with `--verbose`:

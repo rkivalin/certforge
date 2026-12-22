@@ -726,8 +726,12 @@
       "name": "RUST_LOG"
     },
     {
-      "help": "Set to anything but an empty string, turns off the colors of the log",
+      "help": "Set to anything but an empty string, turns off the colors that the log has on a terminal",
       "name": "NO_COLOR"
+    },
+    {
+      "help": "Set by systemd to the stream that takes the output of a service to the journal. When certforge writes to that stream, its log has the priorities of the journal and no time of its own",
+      "name": "JOURNAL_STREAM"
     },
     {
       "help": "A file of certificates, in PEM, of the authorities that certforge trusts for the HTTPS of the ACME server, in place of those of the system",

@@ -540,8 +540,12 @@ libraries that it uses:
   `--verbose` gives: a level, such as `debug`, or a level for each module,
   as in `certforge=debug,instant_acme=debug`. A value that certforge can't
   read is ignored.
-- `NO_COLOR`: set to anything but an empty string, turns off the colors of
-  the log.
+- `NO_COLOR`: set to anything but an empty string, turns off the colors
+  that the log has on a terminal.
+- `JOURNAL_STREAM`: set by systemd to the stream that takes the output of a
+  service to the journal. When certforge writes to that stream, its log has
+  the priorities of the journal and no time of its own
+  ([Troubleshooting](troubleshooting.md)). It isn't meant to be set by hand.
 - `SSL_CERT_FILE` and `SSL_CERT_DIR`: a file of certificates, in PEM, and
   directories of them, separated by colons, of the authorities that
   certforge trusts for the HTTPS of the CA's ACME server. With either set,

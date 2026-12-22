@@ -8,6 +8,7 @@ mod dns;
 mod error;
 mod hooks;
 mod keys;
+mod logging;
 mod permissions;
 #[cfg(test)]
 #[allow(dead_code)]
@@ -17,6 +18,8 @@ mod reference_data;
 mod renew;
 mod solver;
 mod state;
+
+use std::process::ExitCode;
 
 use clap::Parser;
 use tracing_subscriber::EnvFilter;
@@ -32,20 +35,24 @@ const VERSION: &str = match option_env!("CERTFORGE_VERSION") {
 };
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    let cli = Cli::parse();
+async fn main() -> ExitCode {
+    match run(Cli::parse()).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            logging::report(&error);
+            ExitCode::FAILURE
+        }
+    }
+}
 
+async fn run(cli: Cli) -> anyhow::Result<()> {
     let filter = match cli.verbose {
         0 => "certforge=info",
         1 => "certforge=debug",
         2 => "certforge=trace",
         _ => "trace",
     };
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(filter)),
-        )
-        .init();
+    logging::init(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(filter)));
 
     match cli.command {
         Command::Renew { name, force } => {

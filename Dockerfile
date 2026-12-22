@@ -33,6 +33,7 @@ EOF
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src src
+COPY tests tests
 # What the tests read besides the code: they compare it with the docs and the
 # example configuration.
 COPY doc doc
