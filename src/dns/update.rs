@@ -172,7 +172,8 @@ impl DnsUpdater {
         Ok(())
     }
 
-    /// Add a TLSA record (for DANE pre-publication or initial publish).
+    /// Add a TLSA record next to those that the name has (for DANE
+    /// pre-publication). Adding a record that is there already changes nothing.
     pub async fn add_tlsa_record(
         &mut self,
         zone: &Name,
@@ -185,7 +186,7 @@ impl DnsUpdater {
 
         let response = self
             .client
-            .create(record, zone.clone())
+            .append(record, zone.clone(), false)
             .await
             .map_err(|e| dns_err("failed to add TLSA record", e))?;
         check_update_response("failed to add TLSA record", &response)?;
@@ -295,4 +296,142 @@ fn tlsa_to_rdata(tlsa: &TlsaRecord) -> RData {
         matching,
         tlsa.association_data.clone(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use hickory_proto::ProtoError;
+    use hickory_proto::op::MessageVerifier;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    const NAME: &str = "_25._tcp.mail.example.com.";
+
+    /// Leaves the messages unsigned.
+    struct Unsigned;
+
+    impl MessageFinalizer for Unsigned {
+        fn finalize_message(
+            &self,
+            _message: &Message,
+            _current_time: u32,
+        ) -> std::result::Result<(Vec<Record>, Option<MessageVerifier>), ProtoError> {
+            Ok((Vec::new(), None))
+        }
+
+        fn should_finalize_message(&self, _message: &Message) -> bool {
+            false
+        }
+    }
+
+    /// Connects an updater to a listener that takes one message, answers it
+    /// with no error, and returns it.
+    async fn updater() -> (DnsUpdater, JoinHandle<Message>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let received = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let length = stream.read_u16().await.unwrap();
+            let mut bytes = vec![0; length.into()];
+            stream.read_exact(&mut bytes).await.unwrap();
+            let message = Message::from_vec(&bytes).unwrap();
+
+            let answer = Message::error_msg(message.id(), OpCode::Update, ResponseCode::NoError)
+                .to_vec()
+                .unwrap();
+            stream.write_u16(answer.len() as u16).await.unwrap();
+            stream.write_all(&answer).await.unwrap();
+            message
+        });
+        let updater = DnsUpdater::connect_tcp(address, Arc::new(Unsigned), Duration::from_secs(5))
+            .await
+            .unwrap();
+        (updater, received)
+    }
+
+    fn name(name: &str) -> Name {
+        Name::from_ascii(name).unwrap()
+    }
+
+    fn record(byte: u8) -> TlsaRecord {
+        TlsaRecord {
+            usage: 3,
+            selector: 1,
+            matching_type: 1,
+            association_data: vec![byte; 32],
+        }
+    }
+
+    /// Checks that a message updates `example.com` whatever its records are,
+    /// and returns what it does: the class, the TTL and the data of each
+    /// record.
+    fn updates(message: &Message) -> Vec<(DNSClass, u32, RData)> {
+        assert_eq!(message.op_code(), OpCode::Update);
+        assert_eq!(message.zones()[0].name(), &name("example.com."));
+        assert_eq!(
+            message.prerequisites(),
+            [],
+            "the update depends on what the server has"
+        );
+        message
+            .updates()
+            .iter()
+            .map(|r| (r.dns_class(), r.ttl(), r.data().clone()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn adds_a_tlsa_record_whatever_records_exist() {
+        let (mut updater, received) = updater().await;
+        updater
+            .add_tlsa_record(&name("example.com."), &name(NAME), &record(1), 300)
+            .await
+            .unwrap();
+
+        let message = received.await.unwrap();
+        let expected = (DNSClass::IN, 300, tlsa_to_rdata(&record(1)));
+        assert_eq!(updates(&message), [expected]);
+        assert_eq!(message.updates()[0].name(), &name(NAME));
+    }
+
+    #[tokio::test]
+    async fn replaces_the_tlsa_records_in_one_update() {
+        let (mut updater, received) = updater().await;
+        updater
+            .replace_tlsa_records(&name("example.com."), &name(NAME), &[record(2)], 300)
+            .await
+            .unwrap();
+
+        let message = received.await.unwrap();
+        let expected = [
+            (DNSClass::ANY, 0, RData::Update0(RecordType::TLSA)),
+            (DNSClass::IN, 300, tlsa_to_rdata(&record(2))),
+        ];
+        assert_eq!(updates(&message), expected);
+        assert!(message.updates().iter().all(|r| r.name() == &name(NAME)));
+    }
+
+    #[tokio::test]
+    async fn adds_and_deletes_one_txt_record() {
+        let challenge = name("_acme-challenge.mail.example.com.");
+        let value = RData::TXT(TXT::new(vec!["value".into()]));
+
+        let (mut client, received) = updater().await;
+        client
+            .add_txt_record(&name("example.com."), &challenge, "value", 60)
+            .await
+            .unwrap();
+        let expected = (DNSClass::IN, 60, value.clone());
+        assert_eq!(updates(&received.await.unwrap()), [expected]);
+
+        let (mut client, received) = updater().await;
+        client
+            .delete_txt_record(&name("example.com."), &challenge, "value")
+            .await
+            .unwrap();
+        let expected = (DNSClass::NONE, 0, value);
+        assert_eq!(updates(&received.await.unwrap()), [expected]);
+    }
 }

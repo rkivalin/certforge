@@ -16,7 +16,8 @@ own servers, and often their own DNS.
   certificates for IPv4 and IPv6 addresses through HTTP-01 or TLS-ALPN-01.
 - **DANE**: TLSA records (RFC 6698, RFC 7671, RFC 7672) published after
   each issuance, for as many servers as share a certificate. DANE-EE
-  records of the public key survive renewals.
+  records of the public key survive renewals, and the record of a rotated
+  key can be published ahead of it.
 - **systemd**: a timer that renews certificates daily, private keys, TSIG
   secrets and the ACME account as credentials encrypted with
   `systemd-creds`, and hooks that reload or restart units through D-Bus,
@@ -24,9 +25,9 @@ own servers, and often their own DNS.
 - **One TOML file**, with named DNS clients, named solvers and named hooks
   that the certificates refer to.
 
-The configuration also has a solver for each domain of a certificate and
-the pre-publication of TLSA records at a key rotation, but these have
-[known problems](doc/troubleshooting.md#known-problems) in this version.
+The configuration also has a solver for each domain of a certificate, but
+this has a [known problem](doc/troubleshooting.md#known-problems) in this
+version.
 
 ## What it needs
 

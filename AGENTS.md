@@ -51,8 +51,9 @@ problem removes its entry, and the pointers to it, in the same commit.
   solvers of `solver/`, and then writes the certificate and the key, sets
   their modes and owners (`permissions.rs`), publishes the TLSA records
   (`dane.rs`) and runs the hooks (`hooks.rs`). `state.rs` keeps a key
-  rotation that waits for the TTL of the old records, in `state.json` in
-  the state directory.
+  rotation, whose records are still to be published or wait for the TTL of
+  the old ones, in `state.json` in the state directory, with its key in
+  `pending/`, until the certificate is issued.
 - `solver/` has a file for each challenge: `dns01.rs` adds and removes the
   TXT record, `http01.rs` serves the token from a server of its own or
   writes it under a webroot, and `tls_alpn01.rs` answers on TLS.
@@ -114,8 +115,10 @@ cargo run -- -c examples/config.toml config-check
   keys (`keys.rs`), reading a certificate (`certs.rs`), the form of the
   log (`logging.rs`, and `tests/logging.rs` with files in place of the
   journal's stream), the TLS-ALPN-01 solver (`solver/tls_alpn01.rs`, with
-  handshakes on loopback), `--version`, and the reference, against `doc/`
-  and `examples/config.toml`.
+  handshakes on loopback), the dynamic updates that are sent
+  (`dns/update.rs`, to a listener on loopback that takes any), the key that
+  a key rotation keeps between runs (`renew.rs`), `--version`, and the
+  reference, against `doc/` and `examples/config.toml`.
   No test reaches an ACME server or a DNS server, or runs a renewal,
   another solver, a hook, `systemd-creds` or a change of a file's mode: a
   change to those is tried against the CA and the DNS server below.

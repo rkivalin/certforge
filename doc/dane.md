@@ -134,10 +134,14 @@ key a TTL ahead instead:
 
 Between the two, clients find both records, and the old certificate and
 then the new one each match one of them. With the daily timer, the
-certificate changes a day after the new record appears. Key rotation with
-pre-publication has a known problem: until it is fixed, leave `rotate_key`
-off on a certificate whose blocks pre-publish
-([Known problems](troubleshooting.md#known-problems)).
+certificate changes a day after the new record appears. Leave
+`dane-publish` alone in between: it publishes the record of the certificate
+on disk in place of both.
+
+When a record can't be added, the renewal fails, and the next run tries
+again with the same key, as it does when the order of the second step
+fails. The copy of the new key in the state directory goes once the
+certificate is issued.
 
 ## Checking the records
 

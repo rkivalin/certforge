@@ -159,7 +159,9 @@ async fn renew_certificate(
 ) -> Result<bool> {
     // Check pending key rotation
     if let Some(pending) = state.pending_rotations.get(&cert_config.name) {
-        if pending.ttl_expired() {
+        if pending.published_at.is_none() {
+            tracing::info!(name = %cert_config.name, "pending key rotation, TLSA not yet pre-published");
+        } else if pending.ttl_expired() {
             tracing::info!(name = %cert_config.name, "pending key rotation TTL expired, completing renewal");
         } else {
             tracing::info!(name = %cert_config.name, "pending key rotation, waiting for TTL expiry");
@@ -300,6 +302,7 @@ async fn renew_certificate(
     if key_result.needs_save {
         save_key(&key_result.key, cert_config).await?;
     }
+    finish_rotation(state, state_dir, &cert_config.name);
 
     // Apply file permissions
     crate::permissions::ensure_permissions(cert_config, false)?;
@@ -357,10 +360,17 @@ async fn determine_key(
     state_dir: &Path,
     dry_run: bool,
 ) -> Result<Option<KeyResult>> {
-    if let Some(pending) = state.pending_rotations.remove(&cert_config.name) {
-        let key_data = std::fs::read(&pending.pending_key_path)
-            .map_err(|e| Error::Key(format!("failed to read pending key: {e}")))?;
-        let key = CertKeyPair::from_pem_or_der(&key_data, &cert_config.key_type)?;
+    let pending = state.pending_rotations.get(&cert_config.name);
+    let published = pending.is_some_and(|p| p.published_at.is_some());
+    let pending_key = pending.and_then(|p| {
+        load_pending_key(p, cert_config)
+            .inspect_err(|e| {
+                tracing::warn!(name = %cert_config.name, error = %e, "can't use the pending key, starting the key rotation over");
+            })
+            .ok()
+    });
+
+    if published && let Some(key) = pending_key {
         return Ok(Some(KeyResult {
             key,
             needs_save: true,
@@ -373,36 +383,48 @@ async fn determine_key(
             .iter()
             .any(|d| d.pre_publish && d.selector == DaneSelector::Spki);
 
-        let new_key = CertKeyPair::generate(&cert_config.key_type)?;
+        let keep_key = pending_key.is_none();
+        let new_key = match pending_key {
+            Some(key) => key,
+            None => CertKeyPair::generate(&cert_config.key_type)?,
+        };
 
         if needs_pre_publish {
             tracing::info!(name = %cert_config.name, "pre-publishing TLSA for key rotation");
 
             if !dry_run {
-                let pending_dir = state_dir.join("pending");
-                std::fs::create_dir_all(&pending_dir)?;
-                let pending_key_path = pending_dir.join(format!("{}.key", cert_config.name));
-                std::fs::write(&pending_key_path, new_key.to_pem())?;
+                if keep_key {
+                    let pending_dir = state_dir.join("pending");
+                    std::fs::create_dir_all(&pending_dir)?;
+                    let pending_key_path = pending_dir.join(format!("{}.key", cert_config.name));
+                    std::fs::write(&pending_key_path, new_key.to_pem())?;
 
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(
-                        &pending_key_path,
-                        std::fs::Permissions::from_mode(0o600),
-                    )?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        std::fs::set_permissions(
+                            &pending_key_path,
+                            std::fs::Permissions::from_mode(0o600),
+                        )?;
+                    }
+
+                    state.pending_rotations.insert(
+                        cert_config.name.clone(),
+                        PendingRotation {
+                            pending_key_path,
+                            published_at: None,
+                            old_ttl: 0,
+                        },
+                    );
+                    state.save(state_dir)?;
                 }
 
                 let max_ttl = pre_publish_dane(config, cert_config, &new_key, dry_run).await?;
 
-                state.pending_rotations.insert(
-                    cert_config.name.clone(),
-                    PendingRotation {
-                        pending_key_path,
-                        published_at: chrono::Utc::now(),
-                        old_ttl: max_ttl,
-                    },
-                );
+                if let Some(pending) = state.pending_rotations.get_mut(&cert_config.name) {
+                    pending.published_at = Some(chrono::Utc::now());
+                    pending.old_ttl = max_ttl;
+                }
                 state.save(state_dir)?;
             }
 
@@ -436,6 +458,35 @@ async fn determine_key(
                 needs_save: true,
             }))
         }
+    }
+}
+
+fn load_pending_key(
+    pending: &PendingRotation,
+    cert_config: &CertificateConfig,
+) -> Result<CertKeyPair> {
+    let path = &pending.pending_key_path;
+    let key_data = std::fs::read(path).map_err(|e| {
+        Error::Key(format!(
+            "failed to read pending key {}: {e}",
+            path.display()
+        ))
+    })?;
+    CertKeyPair::from_pem_or_der(&key_data, &cert_config.key_type)
+}
+
+/// End the key rotation of a certificate that has been issued, if it has one:
+/// forget it, and delete the copy of its key in the state directory.
+fn finish_rotation(state: &mut State, state_dir: &Path, name: &str) {
+    let Some(pending) = state.pending_rotations.remove(name) else {
+        return;
+    };
+    let result = state.save(state_dir).and_then(|()| {
+        std::fs::remove_file(&pending.pending_key_path)?;
+        Ok(())
+    });
+    if let Err(e) = result {
+        tracing::warn!(%name, error = %e, "failed to clean up the key rotation");
     }
 }
 
@@ -507,4 +558,183 @@ async fn pre_publish_dane(
     }
 
     Ok(max_ttl)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use hickory_proto::op::{Message, UpdateMessage};
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    /// Takes one update as a DNS server that fails before it answers, and
+    /// returns the data of the record that the update adds.
+    async fn take_update(listener: &TcpListener) -> String {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let length = stream.read_u16().await.unwrap();
+        let mut bytes = vec![0; length.into()];
+        stream.read_exact(&mut bytes).await.unwrap();
+        let message = Message::from_vec(&bytes).unwrap();
+        message.updates()[0].data().to_string()
+    }
+
+    /// A directory of the test's own, deleted at its end.
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("certforge-renew-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("tsig.key"), "c2VjcmV0").unwrap();
+            Self(dir)
+        }
+
+        /// A certificate whose key rotation pre-publishes a TLSA record at a
+        /// DNS server on `port` of the loopback interface.
+        fn config(&self, key_type: &str, port: u16) -> Config {
+            let dir = self.0.display();
+            toml::from_str(&format!(
+                r#"
+[acme]
+account_key_path = "{dir}/account.json"
+contact = ["mailto:admin@example.com"]
+
+[dns.main]
+server = "127.0.0.1"
+port = {port}
+zone = "example.com"
+tsig_key_path = "{dir}/tsig.key"
+tsig_key_name = "certforge."
+
+[[certificate]]
+name = "mail"
+domains = ["mail.example.com"]
+key_type = "{key_type}"
+rotate_key = true
+key_path = "{dir}/mail.key"
+cert_path = "{dir}/mail.pem"
+
+[[certificate.dane]]
+dns = "main"
+names = ["_25._tcp.mail.example.com"]
+pre_publish = true
+"#
+            ))
+            .unwrap()
+        }
+
+        /// The key that a run of its own chooses, which starts from the state
+        /// that the one before saved.
+        async fn determine_key(&self, config: &Config) -> Result<Option<KeyResult>> {
+            let mut state = State::load(&self.0).unwrap();
+            determine_key(config, &config.certificates[0], &mut state, &self.0, false).await
+        }
+
+        fn pending_key(&self) -> Vec<u8> {
+            std::fs::read(self.0.join("pending/mail.key")).unwrap()
+        }
+
+        /// Saves the state that a run leaves once the records are published.
+        fn set_published(&self) {
+            let mut state = State::load(&self.0).unwrap();
+            let pending = state.pending_rotations.get_mut("mail").unwrap();
+            pending.published_at = Some(chrono::Utc::now());
+            state.save(&self.0).unwrap();
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn keeps_the_pending_key_when_the_pre_publication_fails() {
+        let dir = TestDir::new("unpublished");
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = dir.config("ecdsa-p256", listener.local_addr().unwrap().port());
+
+        let mut keys = Vec::new();
+        for _ in 0..2 {
+            let (result, record) = tokio::join!(dir.determine_key(&config), take_update(&listener));
+            assert!(result.is_err());
+
+            let state = State::load(&dir.0).unwrap();
+            let pending = &state.pending_rotations["mail"];
+            assert_eq!(pending.published_at, None);
+            assert!(!pending.ttl_expired());
+
+            let certificate = &config.certificates[0];
+            let key = load_pending_key(pending, certificate).unwrap();
+            let expected = dane::compute_tlsa_from_key(&key, &certificate.dane[0]).unwrap();
+            assert_eq!(
+                record.to_lowercase(),
+                expected[0].to_rdata_string(),
+                "the record isn't that of the pending key"
+            );
+            keys.push(dir.pending_key());
+        }
+        assert!(keys[0] == keys[1], "the second run made another key");
+    }
+
+    #[tokio::test]
+    async fn keeps_a_published_rotation_until_the_certificate_is_issued() {
+        let dir = TestDir::new("published");
+        let config = dir.config("ecdsa-p256", 0);
+        assert!(dir.determine_key(&config).await.is_err());
+        dir.set_published();
+
+        let mut state = State::load(&dir.0).unwrap();
+        for _ in 0..2 {
+            let result = determine_key(&config, &config.certificates[0], &mut state, &dir.0, false)
+                .await
+                .unwrap()
+                .expect("the renewal is deferred");
+            assert!(result.needs_save);
+            assert_eq!(result.key.to_pem().as_bytes(), dir.pending_key());
+        }
+
+        finish_rotation(&mut state, &dir.0, "mail");
+        assert!(State::load(&dir.0).unwrap().pending_rotations.is_empty());
+        assert!(!dir.0.join("pending/mail.key").exists());
+    }
+
+    #[tokio::test]
+    async fn starts_a_rotation_over_when_its_key_is_of_another_type() {
+        let dir = TestDir::new("key-type");
+        assert!(
+            dir.determine_key(&dir.config("ecdsa-p256", 0))
+                .await
+                .is_err()
+        );
+        dir.set_published();
+
+        assert!(
+            dir.determine_key(&dir.config("ecdsa-p384", 0))
+                .await
+                .is_err()
+        );
+        CertKeyPair::from_pem_or_der(&dir.pending_key(), &crate::config::KeyType::EcdsaP384)
+            .unwrap();
+        let state = State::load(&dir.0).unwrap();
+        assert_eq!(state.pending_rotations["mail"].published_at, None);
+    }
+
+    #[test]
+    fn reads_the_state_of_a_rotation_that_is_published() {
+        let state: State = serde_json::from_str(
+            r#"{"pending_rotations": {"mail": {
+                "pending_key_path": "/var/lib/certforge/pending/mail.key",
+                "published_at": "2026-01-15T03:12:45.608277Z",
+                "old_ttl": 300
+            }}}"#,
+        )
+        .unwrap();
+        assert!(state.pending_rotations["mail"].ttl_expired());
+    }
 }

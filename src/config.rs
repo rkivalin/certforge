@@ -517,9 +517,7 @@ pub struct DaneConfig {
 
     /// Whether the record of a new key is published next to the old one, a
     /// TTL ahead of the renewal that brings the key in. It applies only with
-    /// `rotate_key` and `selector = "spki"`. Today the record of the new key
-    /// can't be added while a TLSA record is published at the name, so with
-    /// `rotate_key` on, the certificate isn't renewed.
+    /// `rotate_key` and `selector = "spki"`.
     #[serde(default)]
     pub pre_publish: bool,
 }

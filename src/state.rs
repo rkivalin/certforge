@@ -19,8 +19,8 @@ pub struct State {
 pub struct PendingRotation {
     /// Path to the pending key
     pub pending_key_path: PathBuf,
-    /// When the new TLSA was published
-    pub published_at: DateTime<Utc>,
+    /// When the new TLSA was published at every name, or None while it isn't
+    pub published_at: Option<DateTime<Utc>>,
     /// The old TLSA TTL in seconds (we must wait this long)
     pub old_ttl: u32,
 }
@@ -28,8 +28,9 @@ pub struct PendingRotation {
 impl PendingRotation {
     /// Check if enough time has elapsed for the old TLSA TTL to expire.
     pub fn ttl_expired(&self) -> bool {
-        let elapsed = Utc::now() - self.published_at;
-        elapsed.num_seconds() >= self.old_ttl as i64
+        self.published_at.is_some_and(|published_at| {
+            (Utc::now() - published_at).num_seconds() >= self.old_ttl as i64
+        })
     }
 }
 

@@ -121,6 +121,11 @@ records](dane.md#checking-the-records)), and `Certificate not found,
 cannot compute expected TLSA records` when the certificate has no file
 yet.
 
+A DNS error in `certificate renewal failed` after `pre-publishing TLSA for
+key rotation` is that of a [key rotation](dane.md#key-rotation) that
+couldn't add the record of its new key. The certificate and its key stay as
+they are, and the next run tries again with the same new key.
+
 ## Rate limits
 
 A CA limits how many certificates and validations an account and a domain
@@ -173,15 +178,10 @@ fixes it.
   holds port 80, it only logs `failed to bind address`, and the order fails
   later as `order became invalid`. Keep the port free while certforge
   runs, or use a `webroot`.
-- **Key rotation with pre-publication.** With `rotate_key` and a DANE block
-  with `pre_publish`, adding the record of the new key fails while a TLSA
-  record is published at the name (`RRset already exists (YXRRSET)`), so
-  the certificate isn't renewed. Leave `rotate_key` off on such a
-  certificate.
 - **Dry runs.** `--dry-run` with `renew` or `issue` can still register an
-  ACME account when none loads, and write the state file, which drops a
-  key rotation whose TLSA records have waited their TTL. Use `status` and
-  `config-check` to see what a run would do.
+  ACME account when none loads, and write the state file, with what it
+  holds already. Use `status` and `config-check` to see what a run would
+  do.
 - **An account or a key that doesn't load.** When the account file or the
   key of a certificate exists but can't be read, decrypted or parsed,
   certforge makes a new account or a new key and writes it over the old
