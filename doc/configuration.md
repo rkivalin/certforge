@@ -525,13 +525,15 @@ The commands:
 - `account deactivate`: deactivates the account at the CA, for good, and
   deletes its file.
 
-`--name` with a name that no certificate has is not an error: the command
-finds no certificate to work on, and `renew` logs `no certificate is due`.
+`--name` with a name that no certificate has is an error, with `--dry-run`
+too: the command says which names the configuration has, and does nothing.
+
 certforge exits with the status 0 when all went well, which includes a
 certificate that isn't due, and with 1 when something failed: a renewal,
 its TLSA records or a hook, once `renew` has tried every certificate ([When
 a renewal fails](production.md#when-a-renewal-fails)), a configuration that
-it refuses, or an account that it needs and can neither load nor register.
+it refuses, a `--name` that no certificate has, or an account that it needs
+and can neither load nor register.
 A command line that it doesn't understand is a 2.
 
 ### A dry run

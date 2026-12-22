@@ -42,7 +42,7 @@
         "about": "Renew the certificates that are due, then run the hooks that they trigger",
         "arguments": [
           {
-            "help": "Renew only the certificate of this name",
+            "help": "Renew only the certificate of this name; a name that no certificate has is an error",
             "long": "name",
             "value_name": "NAME"
           },
@@ -57,7 +57,7 @@
         "about": "Show each certificate, when it expires and whether it is due",
         "arguments": [
           {
-            "help": "Show only the certificate of this name",
+            "help": "Show only the certificate of this name; a name that no certificate has is an error",
             "long": "name",
             "value_name": "NAME"
           }
@@ -68,7 +68,7 @@
         "about": "Renew a certificate now, as `renew --name NAME --force` does",
         "arguments": [
           {
-            "help": "The certificate to renew, by its name",
+            "help": "The certificate to renew, by its name; a name that no certificate has is an error",
             "long": "name",
             "required": true,
             "value_name": "NAME"
@@ -80,7 +80,7 @@
         "about": "Publish the TLSA records of the certificates as their files have them",
         "arguments": [
           {
-            "help": "Publish only those of the certificate of this name",
+            "help": "Publish only those of the certificate of this name; a name that no certificate has is an error",
             "long": "name",
             "value_name": "NAME"
           }
@@ -91,7 +91,7 @@
         "about": "Check the TLSA records that the DNS server has, and exit with 1 when one is missing or differs, or its certificate has no file",
         "arguments": [
           {
-            "help": "Check only those of the certificate of this name",
+            "help": "Check only those of the certificate of this name; a name that no certificate has is an error",
             "long": "name",
             "value_name": "NAME"
           }

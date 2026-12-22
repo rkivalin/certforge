@@ -82,7 +82,8 @@ fn solver_challenge_type(config: &Config, solver_name: &str) -> Result<Challenge
 }
 
 /// Renews the certificates that are due, or with `force` all of them, and runs
-/// their hooks, only for the certificate `name_filter` if it is set.
+/// their hooks, only for the certificate `name` if it is set. A name that
+/// no certificate has is an error, and nothing is done.
 ///
 /// What fails is logged, and the rest goes on. At the end of the run, any
 /// failure is an [`Error::Failed`]: a renewal, the TLSA records of a renewed
@@ -90,19 +91,11 @@ fn solver_challenge_type(config: &Config, solver_name: &str) -> Result<Challenge
 pub async fn run(
     config: &Config,
     state_dir: &Path,
-    name_filter: Option<&str>,
+    name: Option<&str>,
     force: bool,
     dry_run: bool,
 ) -> Result<()> {
-    run_at(
-        &Account::builder,
-        config,
-        state_dir,
-        name_filter,
-        force,
-        dry_run,
-    )
-    .await
+    run_at(&Account::builder, config, state_dir, name, force, dry_run).await
 }
 
 /// [`run`], at the CA that `builder` connects to.
@@ -110,10 +103,11 @@ async fn run_at(
     builder: Builder<'_>,
     config: &Config,
     state_dir: &Path,
-    name_filter: Option<&str>,
+    name: Option<&str>,
     force: bool,
     dry_run: bool,
 ) -> Result<()> {
+    let certificates = config.certificates_named(name)?;
     let mut state = State::load(state_dir)?;
     let mut state_dirty = false;
     let mut pending_hooks: Vec<String> = Vec::new();
@@ -127,12 +121,7 @@ async fn run_at(
     };
 
     // Ensure file permissions on existing files before renewal
-    for cert_config in &config.certificates {
-        if let Some(filter) = name_filter
-            && cert_config.name != filter
-        {
-            continue;
-        }
+    for cert_config in &certificates {
         if let Err(e) = permissions::ensure_permissions(cert_config, dry_run) {
             tracing::warn!(name = %cert_config.name, error = %e, "failed to set file permissions");
         }
@@ -142,13 +131,7 @@ async fn run_at(
     let mut account_checked = false;
     let mut any_due = false;
 
-    for cert_config in &config.certificates {
-        if let Some(filter) = name_filter
-            && cert_config.name != filter
-        {
-            continue;
-        }
-
+    for cert_config in certificates {
         let preparation = prepare_renewal(&run, cert_config, &mut state).await;
         any_due |= !matches!(preparation, Ok(Preparation::NotDue));
         let renewal = match preparation {

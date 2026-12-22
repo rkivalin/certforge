@@ -17,6 +17,11 @@ pub enum Error {
     #[error("config error: {0}")]
     Config(String),
 
+    /// The name that a command was given is that of none of `known`, the names
+    /// of the certificates of the configuration.
+    #[error("no certificate is named '{name}': the configuration has {}", names(.known))]
+    UnknownCertificate { name: String, known: Vec<String> },
+
     #[error("solver error: {0}")]
     Solver(String),
 
@@ -48,6 +53,14 @@ pub enum Error {
 
     #[error(transparent)]
     Other(#[from] anyhow::Error),
+}
+
+fn names(known: &[String]) -> String {
+    if known.is_empty() {
+        "no certificate".to_owned()
+    } else {
+        known.join(", ")
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

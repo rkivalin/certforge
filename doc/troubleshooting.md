@@ -61,6 +61,12 @@ refers to ([Configuration](configuration.md)).
 | `certificate …: invalid key_mode '…'`, `… invalid cert_mode '…'` | A mode is an octal number in a string, as `"0640"`. |
 | `acme: either account_key_credential or account_key_path must be set` | The account needs a file. So do a TSIG secret (`dns.…: either tsig_key_credential or tsig_key_path must be set`) and the key of a certificate (`certificate …: either key_credential or key_path must be set`). |
 
+A command with `--name` also refuses a name that the configuration doesn't
+have, and does nothing: `Error: no certificate is named 'mial': the
+configuration has mail, www`. The name is the
+[`name`](configuration.md#certificatename) of a `[[certificate]]`, not one of
+its `domains`.
+
 ## Issuing a certificate
 
 These are logged as the `error` of `certificate renewal failed`.

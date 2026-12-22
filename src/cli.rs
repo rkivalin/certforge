@@ -56,7 +56,8 @@ pub enum Command {
     /// exits with 1 when a renewal, the TLSA records of a renewed certificate or
     /// a hook failed.
     Renew {
-        /// Renew only the certificate of this name
+        /// Renew only the certificate of this name; a name that no
+        /// certificate has is an error
         #[arg(long)]
         name: Option<String>,
 
@@ -69,21 +70,24 @@ pub enum Command {
     ///
     /// It reads the files and asks no server.
     Status {
-        /// Show only the certificate of this name
+        /// Show only the certificate of this name; a name that no
+        /// certificate has is an error
         #[arg(long)]
         name: Option<String>,
     },
 
     /// Renew a certificate now, as `renew --name NAME --force` does
     Issue {
-        /// The certificate to renew, by its name
+        /// The certificate to renew, by its name; a name that no
+        /// certificate has is an error
         #[arg(long)]
         name: String,
     },
 
     /// Publish the TLSA records of the certificates as their files have them
     DanePublish {
-        /// Publish only those of the certificate of this name
+        /// Publish only those of the certificate of this name; a name that no
+        /// certificate has is an error
         #[arg(long)]
         name: Option<String>,
     },
@@ -91,7 +95,8 @@ pub enum Command {
     /// Check the TLSA records that the DNS server has, and exit with 1 when
     /// one is missing or differs, or its certificate has no file
     DaneCheck {
-        /// Check only those of the certificate of this name
+        /// Check only those of the certificate of this name; a name that no
+        /// certificate has is an error
         #[arg(long)]
         name: Option<String>,
     },

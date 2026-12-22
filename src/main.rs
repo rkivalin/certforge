@@ -67,7 +67,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 
         Command::Status { name } => {
             let config = config::Config::load(&cli.config)?;
-            print_status(&config, name.as_deref());
+            print_status(&config, name.as_deref())?;
         }
 
         Command::Issue { name } => {
@@ -175,14 +175,8 @@ async fn account(
     Ok(())
 }
 
-fn print_status(config: &config::Config, name_filter: Option<&str>) {
-    for cert_config in &config.certificates {
-        if let Some(filter) = name_filter
-            && cert_config.name != filter
-        {
-            continue;
-        }
-
+fn print_status(config: &config::Config, name: Option<&str>) -> anyhow::Result<()> {
+    for cert_config in config.certificates_named(name)? {
         println!("Certificate: {}", cert_config.name);
         println!("  Domains: {}", cert_config.domains.join(", "));
         println!("  Key type: {}", cert_config.key_type);
@@ -223,20 +217,16 @@ fn print_status(config: &config::Config, name_filter: Option<&str>) {
 
         println!();
     }
+
+    Ok(())
 }
 
 async fn dane_publish(
     config: &config::Config,
-    name_filter: Option<&str>,
+    name: Option<&str>,
     dry_run: bool,
 ) -> anyhow::Result<()> {
-    for cert_config in &config.certificates {
-        if let Some(filter) = name_filter
-            && cert_config.name != filter
-        {
-            continue;
-        }
-
+    for cert_config in config.certificates_named(name)? {
         if cert_config.dane.is_empty() {
             continue;
         }
@@ -267,16 +257,10 @@ async fn dane_publish(
     Ok(())
 }
 
-async fn dane_check(config: &config::Config, name_filter: Option<&str>) -> anyhow::Result<()> {
+async fn dane_check(config: &config::Config, name: Option<&str>) -> anyhow::Result<()> {
     let mut all_ok = true;
 
-    for cert_config in &config.certificates {
-        if let Some(filter) = name_filter
-            && cert_config.name != filter
-        {
-            continue;
-        }
-
+    for cert_config in config.certificates_named(name)? {
         if cert_config.dane.is_empty() {
             continue;
         }

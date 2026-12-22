@@ -707,6 +707,21 @@ impl Config {
         Ok(config)
     }
 
+    /// The certificate of this name, or every certificate without one. A name
+    /// that no certificate has is an error.
+    pub fn certificates_named(&self, name: Option<&str>) -> Result<Vec<&CertificateConfig>> {
+        let Some(name) = name else {
+            return Ok(self.certificates.iter().collect());
+        };
+        match self.certificates.iter().find(|cert| cert.name == name) {
+            Some(cert) => Ok(vec![cert]),
+            None => Err(Error::UnknownCertificate {
+                name: name.to_owned(),
+                known: self.certificates.iter().map(|c| c.name.clone()).collect(),
+            }),
+        }
+    }
+
     /// Look up a DNS client config by name.
     pub fn dns_client(&self, name: &str) -> Result<&DnsClientConfig> {
         self.dns

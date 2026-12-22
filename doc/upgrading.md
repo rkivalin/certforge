@@ -102,6 +102,11 @@ Newest first.
   remove it.
 - **`dane-check` exits with the status 1 for a certificate that has no
   file**, whose records it can't check. 0.x passed over it.
+- **`--name` with a name that no certificate has is an error**, and the
+  command exits with the status 1. 0.x did nothing and exited with 0, so a
+  script may have named a certificate that isn't there for a long time.
+  Compare the names in scripts, timers and drop-ins with those that `sudo
+  certforge status` prints, and correct or remove the others.
 - **A key that certforge doesn't know is refused.** 0.x ignored a misspelled
   setting, or one in the wrong table, such as a `default_solver` below
   `[acme]` or a `propagation_delay` in an `http-01` solver. Now every
