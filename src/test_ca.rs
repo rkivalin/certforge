@@ -26,7 +26,8 @@ const URL: &str = "https://ca.test";
 
 /// A CA that takes every account and issues each certificate that it is asked
 /// for, unless it was told to refuse, once the challenges are set ready. It
-/// checks only those that it was told to check.
+/// checks only those that it was told to check. It lists the authorizations of
+/// an order from the last name to the first.
 #[derive(Clone, Default)]
 pub struct TestCa(Arc<Mutex<Inner>>);
 
@@ -141,7 +142,7 @@ impl TestCa {
                 let identifiers = payload["identifiers"].as_array().unwrap();
                 let names: Vec<String> = identifiers
                     .iter()
-                    .map(|each| each["value"].as_str().unwrap().to_owned())
+                    .map(|each| each["value"].as_str().unwrap().to_ascii_lowercase())
                     .collect();
                 if let Some(name) = names.iter().find(|name| inner.refused.contains(*name)) {
                     let problem = json!({
@@ -169,16 +170,22 @@ impl TestCa {
             "authorization" => {
                 let which: usize = parts.next().unwrap().parse().unwrap();
                 let Authorization { name, status } = &inner.orders[number].authorizations[which];
+                let wildcard = name.strip_prefix("*.");
                 let (kind, types) = match name.parse::<IpAddr>() {
                     Ok(_) => ("ip", &["http-01", "tls-alpn-01"][..]),
+                    Err(_) if wildcard.is_some() => ("dns", &["dns-01"][..]),
                     Err(_) => ("dns", &["dns-01", "http-01", "tls-alpn-01"][..]),
                 };
                 let challenges = types.iter().map(|each| challenge(number, which, each));
-                json!({
+                let mut authorization = json!({
                     "status": status,
-                    "identifier": { "type": kind, "value": name },
+                    "identifier": { "type": kind, "value": wildcard.unwrap_or(name) },
                     "challenges": challenges.collect::<Vec<_>>(),
-                })
+                });
+                if wildcard.is_some() {
+                    authorization["wildcard"] = true.into();
+                }
+                authorization
             }
             "challenge" => {
                 let which = parts.next().unwrap().parse().unwrap();
@@ -253,6 +260,7 @@ impl Order {
 
     fn state(&self, number: usize) -> Value {
         let authorizations: Vec<String> = (0..self.authorizations.len())
+            .rev()
             .map(|which| format!("{URL}/authorization/{number}/{which}"))
             .collect();
         json!({

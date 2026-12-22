@@ -275,11 +275,9 @@ wildcard, `"*.example.com"`, needs DNS-01, and an address, such as
 `"203.0.113.1"` or `"2001:db8::1"`, needs HTTP-01 or TLS-ALPN-01
 ([Challenges](challenges.md)).
 
-Write names in lower case and IPv6 addresses in their shortest form, as
-the CA writes them back: certforge matches each challenge of the CA to its
-domain by comparing the two. When the names differ from those of the
-certificate, in more than their order or their case, the next run renews
-it.
+Neither the order of the names, nor their case, nor the form that an IPv6
+address is written in matters to certforge. When the names differ from
+those of the certificate in more than that, the next run renews it.
 
 ### `certificate.key_type`
 
@@ -386,10 +384,10 @@ refuses `solver` and `solvers` together.
 ### `certificate.solvers`
 
 A solver for each domain, in the order of `domains`, for a certificate
-whose domains are validated in different ways. `config-check` refuses a
-list that has more or fewer entries than `domains`. A certificate whose
-domains use different solvers has a known problem
-([Known problems](troubleshooting.md#known-problems)).
+whose domains are validated in different ways: `["dns", "http"]`.
+`config-check` refuses a list that has more or fewer entries than
+`domains` ([Choosing a solver for each
+domain](challenges.md#choosing-a-solver-for-each-domain)).
 
 ### `certificate.hooks`
 

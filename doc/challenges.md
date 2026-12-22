@@ -62,9 +62,19 @@ cert_path = "/etc/certforge/certs/web.pem"
 ```
 
 Here `mail` takes the default, DNS-01, and `web` HTTP-01. A certificate
-whose domains use different solvers, through `solvers`, has a known
-problem: until it is fixed, give each certificate domains that one solver
-can answer for ([Known problems](troubleshooting.md#known-problems)).
+with a wildcard and an address needs both, one for each domain, in the
+order of `domains`:
+
+```toml
+[[certificate]]
+name = "all"
+domains = ["*.example.com", "example.com", "203.0.113.1"]
+solvers = ["dns", "http", "http"]
+profile = "shortlived"
+renew_before_days = 3
+key_path = "/etc/certforge/keys/all.key"
+cert_path = "/etc/certforge/certs/all.pem"
+```
 
 ## DNS-01
 

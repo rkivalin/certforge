@@ -70,6 +70,7 @@ These are logged as the `error` of `certificate renewal failed`.
 | `ACME error: order became invalid` | The CA checked a challenge and it failed. certforge doesn't log the reason that the CA gives; the usual ones are below. |
 | `ACME error: order still pending after max retries` | The CA hadn't finished checking the challenges after about a minute. The next run tries again. |
 | `ACME error: no Http01 challenge for *.example.com` | The CA doesn't offer that challenge for that domain: a wildcard needs DNS-01, and an address HTTP-01 or TLS-ALPN-01 ([Challenges](challenges.md)). |
+| `ACME error: the CA asks to validate …, which isn't among the domains` | The order that the CA made has a name that the certificate doesn't: a fault of the CA. |
 | `ACME error: API error: … (urn:ietf:params:acme:error:rateLimited)` | A [rate limit](#rate-limits) of the CA. Other kinds of error after `API error:` are the CA's refusals, which its words explain. |
 | `ACME error: HTTP request failure: …` | The CA can't be reached at [`directory_url`](configuration.md#acmedirectory_url). |
 | `solver error: HTTP-01 failed to bind any address: …`, `… TLS-ALPN-01 failed to bind any address: …` | The solver can listen on none of its [`listen`](configuration.md#solvernamelisten) addresses, for the reason after each. `Address already in use` is another program on the port, such as a web server: use a [`webroot`](challenges.md#a-web-servers-directory), or have a proxy pass the challenges on to another port ([A server of its own](challenges.md#a-server-of-its-own)). The CA wasn't asked to check a challenge. |
@@ -222,7 +223,3 @@ fixes it.
   ACME account when there is none, and write the state file, with what it
   holds already. Use `status` and `config-check` to see what a run would
   do.
-- **Different solvers in one certificate.** When the domains of one
-  certificate use different solvers, a challenge can go to the solver of
-  another domain, and the order fails. Give each certificate domains that
-  one solver can answer for.

@@ -281,12 +281,12 @@ async fn renew_certificate(
         .map_err(|e| Error::Certificate(format!("failed to generate CSR: {e}")))?;
 
     // Build desired challenge types per identifier
-    let desired_types: Vec<(String, ChallengeType)> = cert_config
+    let desired_types: Vec<(&str, ChallengeType)> = cert_config
         .domains
         .iter()
         .zip(solver_names.iter())
         .map(|(domain, &solver_name)| {
-            Ok((domain.clone(), solver_challenge_type(config, solver_name)?))
+            Ok((domain.as_str(), solver_challenge_type(config, solver_name)?))
         })
         .collect::<Result<Vec<_>>>()?;
 
@@ -300,8 +300,8 @@ async fn renew_certificate(
     let challenges = AcmeClient::collect_challenges(&mut order, &desired_types).await?;
 
     // Present all challenges
-    for (challenge, &solver_name) in challenges.iter().zip(solver_names.iter()) {
-        let solver = &solvers[solver_name];
+    for (domain, challenge) in &challenges {
+        let solver = &solvers[solver_names[*domain]];
         solver.present(challenge).await?;
     }
 
@@ -328,8 +328,8 @@ async fn renew_certificate(
     .await;
 
     // Always clean up challenges
-    for (challenge, &solver_name) in challenges.iter().zip(solver_names.iter()) {
-        let solver = &solvers[solver_name];
+    for (domain, challenge) in &challenges {
+        let solver = &solvers[solver_names[*domain]];
         if let Err(e) = solver.cleanup(challenge).await {
             tracing::warn!(identifier = %challenge.identifier, error = %e, "failed to clean up challenge");
         }
@@ -661,12 +661,14 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
 
     use hickory_proto::op::{Message, UpdateMessage};
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
 
     use super::*;
+    use crate::acme::ChallengeInfo;
     use crate::config::KeyType;
     use crate::solver::tls_alpn01::tests::free_address;
     use crate::test_ca::TestCa;
@@ -1024,13 +1026,109 @@ pre_publish = true
         }
     }
 
+    /// What the solvers of a test are asked to do, as `<solver> presents
+    /// <identifier>` and `<solver> cleans up <identifier>`.
+    type Journal = Arc<Mutex<Vec<String>>>;
+
+    /// A solver that writes down what it is asked to do.
+    struct Recorder {
+        name: String,
+        journal: Journal,
+    }
+
+    impl Recorder {
+        fn note(&self, what: &str, challenge: &ChallengeInfo) {
+            let line = format!("{} {what} {}", self.name, challenge.identifier);
+            self.journal.lock().unwrap().push(line);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Solver for Recorder {
+        async fn present(&self, challenge: &ChallengeInfo) -> Result<()> {
+            self.note("presents", challenge);
+            Ok(())
+        }
+
+        async fn cleanup(&self, challenge: &ChallengeInfo) -> Result<()> {
+            self.note("cleans up", challenge);
+            Ok(())
+        }
+    }
+
+    /// Renews the first certificate of `config` at `ca` with recorders in place
+    /// of its solvers, and returns what they were asked to do.
+    async fn record(ca: &TestCa, config: &Config, directory: &Path) -> (Result<()>, Vec<String>) {
+        let journal = Journal::default();
+        let recorder = |name: &String| -> Box<dyn Solver> {
+            Box::new(Recorder {
+                name: name.clone(),
+                journal: journal.clone(),
+            })
+        };
+        let names = config.solver.keys();
+        let run = Run {
+            config,
+            state_dir: &directory.join("state"),
+            force: true,
+            dry_run: false,
+            solvers: names.map(|name| (name.clone(), recorder(name))).collect(),
+        };
+        let acme = AcmeClient::new(&config.acme, &|| ca.builder())
+            .await
+            .unwrap();
+        let mut state = State::default();
+        let result = renew_certificate(&run, &acme, &config.certificates[0], &mut state).await;
+        let lines = journal.lock().unwrap().clone();
+        (result.map(|_| ()), lines)
+    }
+
+    const ALL_SOLVERS: &str = "[dns.main]\nserver = \"127.0.0.1\"\nzone = \"example.com\"\n\
+         tsig_key_path = \"DIR/none\"\ntsig_key_name = \"certforge.\"\n\
+         [solver.dns]\ntype = \"dns-01\"\ndns = \"main\"\n\
+         [solver.tls]\ntype = \"tls-alpn-01\"\nlisten = \"127.0.0.1:443\"\n";
+
+    #[tokio::test]
+    async fn gives_each_challenge_to_the_solver_of_its_domain() {
+        let directory = tempfile::tempdir().unwrap();
+        let pairs = [
+            ("example.com", "web"),
+            ("*.example.com", "dns"),
+            ("192.0.2.53", "tls"),
+            ("2001:0DB8:0:0::1", "web"),
+            ("Mail.Example.com", "tls"),
+        ];
+        let settings = format!(
+            "domains = {:?}\nsolvers = {:?}\n",
+            pairs.map(|(domain, _)| domain),
+            pairs.map(|(_, solver)| solver)
+        );
+        let table = MAIL.replace("domains = [\"mail.example.com\"]\n", &settings);
+        let config = config(directory.path(), &format!("{ALL_SOLVERS}{table}"));
+
+        let (result, journal) = record(&TestCa::default(), &config, directory.path()).await;
+        result.unwrap();
+        // The CA lists the authorizations from the last domain to the first.
+        let expected = [
+            "tls presents mail.example.com",
+            "web presents 2001:db8::1",
+            "tls presents 192.0.2.53",
+            "dns presents *.example.com",
+            "web presents example.com",
+            "tls cleans up mail.example.com",
+            "web cleans up 2001:db8::1",
+            "tls cleans up 192.0.2.53",
+            "dns cleans up *.example.com",
+            "web cleans up example.com",
+        ];
+        assert_eq!(journal, expected);
+    }
+
     #[tokio::test]
     async fn waits_for_no_delay_of_a_solver_that_a_certificate_doesnt_use() {
         let directory = tempfile::tempdir().unwrap();
-        let slow = "[dns.main]\nserver = \"127.0.0.1\"\nzone = \"example.com\"\n\
-             tsig_key_path = \"DIR/none\"\ntsig_key_name = \"certforge.\"\n\
-             [solver.slow]\ntype = \"dns-01\"\ndns = \"main\"\npropagation_delay = 3600\n";
-        let config = config(directory.path(), &format!("{slow}{MAIL}"));
+        let slow = "[solver.slow]\ntype = \"dns-01\"\ndns = \"main\"\npropagation_delay = 3600\n";
+        let config = config(directory.path(), &format!("{ALL_SOLVERS}{slow}{MAIL}"));
         let ca = TestCa::default();
         let run = renew(&ca, &config, directory.path());
         let limit = std::time::Duration::from_secs(30);

@@ -7,6 +7,7 @@ use instant_acme::{
     Order, OrderStatus,
 };
 
+use crate::certs::canonical;
 use crate::config::AcmeConfig;
 use crate::credentials;
 use crate::error::{Error, Result};
@@ -39,6 +40,21 @@ fn account_path(config: &AcmeConfig) -> &Path {
     let credential = config.account_key_credential.as_deref();
     let path = credential.or(config.account_key_path.as_deref());
     path.unwrap_or(Path::new(""))
+}
+
+/// The index of the domain that an authorization is for. `identifier` is its
+/// name, with `*.` before that of a wildcard.
+fn domain_index(identifier: &str, domains: &[(&str, ChallengeType)]) -> Result<usize> {
+    let identifier = canonical(identifier);
+    let mut domains = domains.iter().map(|(domain, _)| canonical(domain));
+    domains
+        .position(|domain| domain == identifier)
+        .ok_or_else(|| {
+            Error::Acme(instant_acme::Error::Other(
+                format!("the CA asks to validate {identifier}, which isn't among the domains")
+                    .into(),
+            ))
+        })
 }
 
 impl AcmeClient {
@@ -157,27 +173,23 @@ impl AcmeClient {
         Ok(order)
     }
 
-    /// Collect challenge info from an order, selecting the desired challenge type per identifier.
+    /// Collect challenge info from an order, each with the index in
+    /// `desired_types` of the domain that it validates.
     ///
-    /// `desired_types` maps each identifier to the challenge type to use.
-    /// The order of identifiers matches the order from `create_order`.
+    /// `desired_types` has the domains of the order, each with the challenge
+    /// type to use for it. The CA lists the authorizations in any order.
     pub async fn collect_challenges(
         order: &mut Order,
-        desired_types: &[(String, ChallengeType)],
-    ) -> Result<Vec<ChallengeInfo>> {
+        desired_types: &[(&str, ChallengeType)],
+    ) -> Result<Vec<(usize, ChallengeInfo)>> {
         let mut challenges = Vec::new();
 
         let mut auths = order.authorizations();
         while let Some(auth_result) = auths.next().await {
             let mut auth = auth_result?;
             let identifier = auth.identifier().to_string();
-
-            // Find which challenge type was requested for this identifier
-            let desired = desired_types
-                .iter()
-                .find(|(id, _)| *id == identifier)
-                .map(|(_, ct)| ct.clone())
-                .unwrap_or(ChallengeType::Dns01);
+            let index = domain_index(&identifier, desired_types)?;
+            let desired = desired_types[index].1.clone();
 
             let challenge = auth.challenge(desired.clone()).ok_or_else(|| {
                 Error::Acme(instant_acme::Error::Other(
@@ -190,12 +202,13 @@ impl AcmeClient {
             let dns_value = key_auth.dns_value();
             let key_authorization = key_auth.as_str().to_string();
 
-            challenges.push(ChallengeInfo {
+            let challenge = ChallengeInfo {
                 identifier,
                 token,
                 key_authorization,
                 dns_value,
-            });
+            };
+            challenges.push((index, challenge));
         }
 
         Ok(challenges)
@@ -204,18 +217,13 @@ impl AcmeClient {
     /// Set all challenges as ready.
     pub async fn set_challenges_ready(
         order: &mut Order,
-        desired_types: &[(String, ChallengeType)],
+        desired_types: &[(&str, ChallengeType)],
     ) -> Result<()> {
         let mut auths = order.authorizations();
         while let Some(auth_result) = auths.next().await {
             let mut auth = auth_result?;
-            let identifier = auth.identifier().to_string();
-
-            let desired = desired_types
-                .iter()
-                .find(|(id, _)| *id == identifier)
-                .map(|(_, ct)| ct.clone())
-                .unwrap_or(ChallengeType::Dns01);
+            let index = domain_index(&auth.identifier().to_string(), desired_types)?;
+            let desired = desired_types[index].1.clone();
 
             if let Some(mut ch) = auth.challenge(desired) {
                 ch.set_ready().await?;
@@ -323,6 +331,26 @@ mod tests {
         assert_eq!(first.account().id(), second.account().id());
         assert_eq!(ca.accounts(), 1);
         assert_eq!(fs::read(&path).unwrap(), written);
+    }
+
+    #[tokio::test]
+    async fn refuses_an_authorization_for_no_domain_of_the_certificate() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("account.key");
+        let config = config(&format!("account_key_path = {path:?}"));
+        let ca = TestCa::default();
+        let client = AcmeClient::new(&config, &|| ca.builder()).await.unwrap();
+        let names = ["example.com", "*.example.com"].map(str::to_owned);
+        let mut order = client.create_order(&names, None).await.unwrap();
+
+        let known = [("example.com", ChallengeType::Dns01)];
+        let result = AcmeClient::collect_challenges(&mut order, &known).await;
+        let error = result.err().expect("a wildcard is taken for its base");
+        assert_eq!(
+            error.to_string(),
+            "ACME error: the CA asks to validate *.example.com, \
+             which isn't among the domains"
+        );
     }
 
     /// Fails unless the account of `config` doesn't load, for a reason that

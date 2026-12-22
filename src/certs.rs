@@ -111,7 +111,7 @@ impl CertInfo {
 }
 
 /// The one form of a name or an IP address that others are compared in.
-fn canonical(name: &str) -> String {
+pub fn canonical(name: &str) -> String {
     match name.parse::<IpAddr>() {
         Ok(address) => address.to_string(),
         Err(_) => name.trim_end_matches('.').to_ascii_lowercase(),

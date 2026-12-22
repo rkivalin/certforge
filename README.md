@@ -11,7 +11,7 @@ own servers, and often their own DNS.
 - **Challenges**: DNS-01 through dynamic updates of the DNS signed with
   TSIG (RFC 2136), HTTP-01 from a server of its own or from the
   directory of a web server, and TLS-ALPN-01, with a solver chosen for each
-  certificate.
+  certificate or for each of its domains.
 - **Wildcards and IP addresses**: wildcard certificates through DNS-01, and
   certificates for IPv4 and IPv6 addresses through HTTP-01 or TLS-ALPN-01.
 - **DANE**: TLSA records (RFC 6698, RFC 7671, RFC 7672) published after
@@ -24,10 +24,6 @@ own servers, and often their own DNS.
   or run commands.
 - **One TOML file**, with named DNS clients, named solvers and named hooks
   that the certificates refer to.
-
-The configuration also has a solver for each domain of a certificate, but
-this has a [known problem](doc/troubleshooting.md#known-problems) in this
-version.
 
 ## What it needs
 
