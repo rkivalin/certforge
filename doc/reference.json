@@ -129,9 +129,11 @@
   },
   "configuration": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "description": "The configuration file of certforge, in TOML: `/etc/certforge/config.toml`, or the file that `--config` names. certforge reads it each time it runs. A key that certforge doesn't know is ignored, without an error or a warning.",
+    "additionalProperties": false,
+    "description": "The configuration file of certforge, in TOML: `/etc/certforge/config.toml`, or the file that `--config` names. certforge reads it each time it runs, and refuses it when a table has a key that certforge doesn't know.",
     "properties": {
       "acme": {
+        "additionalProperties": false,
         "description": "The certificate authority and the account at it.",
         "properties": {
           "account_key_credential": {
@@ -164,6 +166,7 @@
       "certificate": {
         "description": "A certificate: its names, its key, the challenges that its names are validated with, and where its files go. A configuration has a `[[certificate]]` for each.",
         "items": {
+          "additionalProperties": false,
           "description": "A certificate, its key, how its names are validated and where its files go.",
           "properties": {
             "cert_group": {
@@ -186,6 +189,7 @@
             "dane": {
               "description": "A DANE block of the certificate: a TLSA record that certforge publishes at names of the DNS through a DNS client, each time it issues the certificate. A certificate can have several, as for names in zones of different DNS clients.",
               "items": {
+                "additionalProperties": false,
                 "description": "A DANE block: the TLSA record of a certificate, and the names that it is published at.",
                 "properties": {
                   "dns": {
@@ -288,6 +292,7 @@
                 "description": "A hook, of the type that its `type` names.",
                 "oneOf": [
                   {
+                    "additionalProperties": false,
                     "description": "Reloads a systemd unit, if it is active.",
                     "properties": {
                       "type": {
@@ -307,6 +312,7 @@
                     "type": "object"
                   },
                   {
+                    "additionalProperties": false,
                     "description": "Restarts a systemd unit, if it is active.",
                     "properties": {
                       "type": {
@@ -326,6 +332,7 @@
                     "type": "object"
                   },
                   {
+                    "additionalProperties": false,
                     "description": "Runs a program.",
                     "properties": {
                       "command": {
@@ -439,11 +446,12 @@
         "type": "array"
       },
       "default_solver": {
-        "description": "The solver of each domain whose certificate names none, by its name in `[solver.<name>]`, as in `\"dns\"`. Without it, every certificate needs `solver` or `solvers`. `config-check` refuses a name that no solver has, and a domain left without a solver.\n\nA TOML file has the keys of its top level before its first table, so `default_solver` goes above `[acme]`. Written below it, it is a key of `[acme]`, which certforge ignores.",
+        "description": "The solver of each domain whose certificate names none, by its name in `[solver.<name>]`, as in `\"dns\"`. Without it, every certificate needs `solver` or `solvers`. `config-check` refuses a name that no solver has, and a domain left without a solver.\n\nA TOML file has the keys of its top level before its first table, so `default_solver` goes above `[acme]`. Written below it, it is a key of `[acme]`, which certforge refuses.",
         "type": "string"
       },
       "dns": {
         "additionalProperties": {
+          "additionalProperties": false,
           "description": "A DNS client: a server that takes dynamic updates for some zones, and the TSIG key that signs them, for DNS-01 solvers and DANE blocks.",
           "properties": {
             "port": {
@@ -613,6 +621,7 @@
           "description": "A challenge solver, of the type that its `type` names.",
           "oneOf": [
             {
+              "additionalProperties": false,
               "description": "DNS-01: certforge publishes a TXT record for each challenge through a DNS client, and removes it once the order is done. It is the one challenge for a wildcard.",
               "properties": {
                 "dns": {
@@ -639,6 +648,7 @@
               "type": "object"
             },
             {
+              "additionalProperties": false,
               "description": "HTTP-01: the CA fetches the answer to each challenge from port 80 of the domain, which certforge serves from a server of its own or writes into a web server's directory. It works for IP addresses too.",
               "properties": {
                 "listen": {
@@ -671,6 +681,7 @@
               "type": "object"
             },
             {
+              "additionalProperties": false,
               "description": "TLS-ALPN-01: the CA connects to port 443 of the domain, where certforge answers each challenge on TLS from a server of its own. It works for IP addresses too, and not for wildcards.",
               "properties": {
                 "listen": {

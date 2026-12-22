@@ -85,6 +85,14 @@ Newest first.
   directory instead. Replace a hard link to one with a symbolic link, and
   an access control list on one with a default list on its directory, which
   new files get.
+- **A key that certforge doesn't know is refused.** 0.x ignored a misspelled
+  setting, or one in the wrong table, such as a `default_solver` below
+  `[acme]` or a `propagation_delay` in an `http-01` solver. Now every
+  command stops at one, with ``unknown field `…` `` and its line, and
+  nothing is renewed until it is gone. Before the upgrade, run
+  `config-check` of the new version, from the archive of the binary, on the
+  configuration: `sudo ./certforge config-check`. Remove or correct what it
+  names. A setting that now takes effect may change what certforge does.
 - **An account or a key that doesn't load stops certforge.** 0.x took a file
   that it couldn't read, decrypt or parse for a missing one, and wrote a new
   account or a new key over it. Now `failed to load the ACME account from …`

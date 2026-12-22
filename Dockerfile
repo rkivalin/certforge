@@ -38,6 +38,7 @@ COPY tests tests
 # example configuration.
 COPY doc doc
 COPY examples examples
+COPY README.md ./
 # The platforms build at the same time, and cargo's lock on its registry is
 # outside of what BuildKit mounts, so each has a registry cache of its own.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,id=certforge-cargo-registry-$TARGETARCH \

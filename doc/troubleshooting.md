@@ -40,15 +40,15 @@ sudo certforge --verbose issue --name mail
 `config-check`, and every other command, refuses a configuration that it
 can't use, and says why after `Error: config error:`. It logs a warning,
 and goes on, for a DNS client, a solver or a named hook that nothing
-refers to, and ignores a key that it doesn't know
-([Configuration](configuration.md)).
+refers to ([Configuration](configuration.md)).
 
 | The error says | What to do |
 | -------------- | ---------- |
 | `failed to read config file …` | The file that `--config` names, `/etc/certforge/config.toml` by default, is missing or can't be read. |
 | `failed to parse config: TOML parse error at line …` | The line that it shows isn't TOML, misses a required setting (``missing field `contact` ``), or has a value that the setting doesn't take (``unknown variant `ecdsa-p521`, expected one of …``). `data did not match any variant of untagged enum OneOrMany` is a [`listen`](configuration.md#solvernamelisten) without its port. |
+| ``… unknown field `…`, expected one of …`` | A key that the table at that line doesn't have: a misspelled one, or one that belongs to another table. The settings of a solver and of a hook depend on their `type`. ``unknown field `default_solver` `` below `[acme]` is a `default_solver` that belongs above the first table. |
 | `… not found in [solver.*]`, `… not found in [dns.*]`, `… not found in [[hook]]` | A name that refers to a solver, a DNS client or a named hook that the configuration doesn't define. |
-| `certificate …: no solver configured for domain '…' (set solver, solvers, or default_solver)` | The certificate names no solver, and there is no `default_solver`. A `default_solver` written below `[acme]` belongs to `[acme]` and is ignored: move it above. |
+| `certificate …: no solver configured for domain '…' (set solver, solvers, or default_solver)` | The certificate names no solver, and there is no `default_solver`. |
 | `certificate …: domain '…' does not match any zone in dns.… ([…])` | The DNS client of the domain's DNS-01 solver has no zone that `_acme-challenge.` and the domain falls in ([`zones`](configuration.md#dnsnamezones)). |
 | `certificate …: DANE name '…' does not match any zone in dns.… ([…])` | The same for a TLSA name of a DANE block. |
 | `certificate …: certforge can't publish a DANE record of the authority's certificate, which usage '…' names (use 'ee' or 'pkix-ee')` | The [`usage`](configuration.md#certificatedaneusage) of a DANE block is `ta` or `pkix-ta`: `ee`, the default, is the one for mail. |

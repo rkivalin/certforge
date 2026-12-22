@@ -7,10 +7,11 @@ use serde::Deserialize;
 use crate::error::{Error, Result};
 
 /// The configuration file of certforge, in TOML: `/etc/certforge/config.toml`,
-/// or the file that `--config` names. certforge reads it each time it runs. A
-/// key that certforge doesn't know is ignored, without an error or a warning.
+/// or the file that `--config` names. certforge reads it each time it runs, and
+/// refuses it when a table has a key that certforge doesn't know.
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     /// The certificate authority and the account at it.
     pub acme: AcmeConfig,
@@ -22,7 +23,7 @@ pub struct Config {
     ///
     /// A TOML file has the keys of its top level before its first table, so
     /// `default_solver` goes above `[acme]`. Written below it, it is a key of
-    /// `[acme]`, which certforge ignores.
+    /// `[acme]`, which certforge refuses.
     pub default_solver: Option<String>,
 
     /// A DNS client: a server that takes dynamic updates (RFC 2136) for some
@@ -59,6 +60,7 @@ pub struct Config {
 /// The certificate authority and the account at it.
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct AcmeConfig {
     /// The URL of the directory of the CA's ACME server. The default is the
     /// production environment of Let's Encrypt, and
@@ -97,6 +99,7 @@ fn default_directory_url() -> String {
 /// TSIG key that signs them, for DNS-01 solvers and DANE blocks.
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct DnsClientConfig {
     /// The server that takes the updates, the primary of the zones, as a host
     /// name or an address: `"ns1.example.com"`, `"192.0.2.53"`. A name is
@@ -222,7 +225,7 @@ fn default_propagation_delay() -> u64 {
         "The challenge that the solver answers."
     ))
 )]
-#[serde(tag = "type")]
+#[serde(tag = "type", deny_unknown_fields)]
 pub enum SolverConfig {
     /// DNS-01: certforge publishes a TXT record for each challenge through a
     /// DNS client, and removes it once the order is done. It is the one
@@ -297,6 +300,7 @@ impl<T: Clone> OneOrMany<T> {
 /// go.
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct CertificateConfig {
     /// The name of the certificate in the log and in commands, as in
     /// `certforge issue --name mail`, not empty. `config-check` refuses a name
@@ -480,6 +484,7 @@ fn default_renew_before_days() -> u32 {
 /// published at.
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct DaneConfig {
     /// The DNS client that publishes the records, by its name in
     /// `[dns.<name>]`: `"main"`. `config-check` refuses a name that no DNS
@@ -622,7 +627,7 @@ fn default_dane_ttl() -> u32 {
     test,
     schemars(transform = crate::reference_data::describe_tag("type", "What the hook does."))
 )]
-#[serde(tag = "type", rename_all = "kebab-case")]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum HookConfig {
     /// Reloads a systemd unit, if it is active.
     SystemdReload {
@@ -1019,6 +1024,19 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_a_key_that_it_doesnt_know_and_its_line() {
+        let text = "[acme]\n\
+             account_key_path = \"account.key\"\n\
+             contact = [\"mailto:admin@example.com\"]\n\
+             default_solver = \"dns\"\n";
+        let error = toml::from_str::<Config>(text).unwrap_err().to_string();
+        assert!(
+            error.contains("at line 4") && error.contains("unknown field `default_solver`"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn parse_full_config() {

@@ -8,10 +8,10 @@ there, shows the settings, most of those that are optional in comments.
 - certforge reads the file each time it runs, so a change takes effect at
   the next run. `certforge config-check` checks the file and does nothing
   else.
-- A key that certforge doesn't know is ignored, without an error or a
-  warning, so a misspelled setting has no effect. The line that
-  `config-check` prints for each certificate counts its domains, DANE
-  blocks and hooks, which shows a block that went missing.
+- A key that certforge doesn't know is refused, in any table, with its name
+  and its line, or that of its table: a misspelled setting, or one in the
+  wrong table, stops every command. The line that `config-check` prints for
+  each certificate counts its domains, DANE blocks and hooks.
 - Paths are used as they are written, so write them in full. A relative
   path would be taken from the directory that certforge runs in, `/` under
   systemd.
@@ -62,7 +62,7 @@ solver has, and a domain left without a solver.
 
 A TOML file has the keys of its top level before its first table, so
 `default_solver` goes above `[acme]`. Written below it, it would be a key of
-`[acme]`, which certforge ignores.
+`[acme]`, which certforge refuses.
 
 ## `[acme]`
 

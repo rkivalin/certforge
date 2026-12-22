@@ -42,7 +42,8 @@ problem removes its entry, and the pointers to it, in the same commit.
 - `config.rs` reads the configuration and checks it, as every command
   does when it loads it: what refers to what, that each DNS-01 name and
   TLSA name falls in a zone of its DNS client, that no IP address has a
-  DNS-01 solver, that no DANE usage names an authority. A key that it doesn't know is ignored.
+  DNS-01 solver, that no DANE usage names an authority. Each type of a table
+  has `deny_unknown_fields`, so that a key that it doesn't have is refused.
 - `renew.rs` is a run of `renew` or `issue`. For each certificate, it
   decides whether it is due (`certs.rs`) and which key it gets (the one
   on disk, a new one, or a rotated one, whose TLSA records `pre_publish`
@@ -82,8 +83,9 @@ problem removes its entry, and the pointers to it, in the same commit.
   Arch packages that `release/nfpm.yaml` describes, with the maintainer
   scripts of the `.deb` in `release/deb/`. It runs the tests again in the
   release build, on the build machine's platform only, so its build stage
-  copies `tests/` too, and `doc/` and `examples/`, which the tests of the
-  reference read, and `.dockerignore` lets in only what the Dockerfile copies.
+  copies `tests/` too, and `doc/`, `examples/` and `README.md`, which the
+  tests of the reference read, and `.dockerignore` lets in only what the
+  Dockerfile copies.
   `release/publish.sh` builds a release with it and publishes it, with the
   platforms that `release/publish.conf` names.
 - `.github/workflows/ci.yml` runs the checks and the tests in the job
@@ -213,10 +215,16 @@ the reference, `doc/configuration.md`, `keys.rs` and
   line of prose in a comment names nothing, unless it starts with a bare
   key and `=`.
 
+- `refuses_a_key_that_it_doesnt_know_in_every_table`: certforge refuses a key
+  that it doesn't know in each table of the schema, and of each `type`. A
+  new table goes into `EVERY_TABLE` too, which the test says.
+- `takes_every_configuration_in_the_docs`: certforge loads each block of TOML
+  in `doc/` and `README.md` that has an `[acme]`, and the schema has the keys
+  of the others.
+
 The tests check a value against the schema with a small validator of
 their own, in `reference_data.rs`, which knows the keywords that the
-schema has and refuses a key that a table doesn't have, as a misspelled
-key would be, though certforge ignores it.
+schema has and refuses a key that a table doesn't have, as certforge does.
 `refuses_what_the_configuration_doesnt_take` checks that it refuses what
 it should, and `finds_the_keys_that_a_file_names_in_its_comments` how it
 reads the lines of the example.

@@ -328,6 +328,189 @@ mod tests {
         );
     }
 
+    /// A configuration with a table of each kind that the schema has, and of
+    /// each `type` where a table has several.
+    const EVERY_TABLE: &str = r#"
+        [acme]
+        account_key_path = "/etc/certforge/account.key"
+        contact = ["mailto:admin@example.com"]
+
+        [dns.main]
+        server = "ns1.example.com"
+        zone = "example.com"
+        tsig_key_path = "/etc/certforge/tsig.key"
+        tsig_key_name = "certforge."
+
+        [solver.dns]
+        type = "dns-01"
+        dns = "main"
+
+        [solver.http]
+        type = "http-01"
+        listen = "[::]:80"
+
+        [solver.tls]
+        type = "tls-alpn-01"
+        listen = "[::]:443"
+
+        [[hook]]
+        name = "reload"
+        type = "systemd-reload"
+        unit = "postfix.service"
+
+        [[hook]]
+        name = "restart"
+        type = "systemd-restart"
+        unit = "postfix.service"
+
+        [[hook]]
+        name = "deploy"
+        type = "command"
+        command = ["/usr/local/bin/deploy-cert"]
+
+        [[certificate]]
+        name = "mail"
+        domains = ["mail.example.com"]
+        solver = "dns"
+        key_path = "/etc/certforge/keys/mail.key"
+        cert_path = "/etc/certforge/certs/mail.pem"
+
+          [[certificate.dane]]
+          dns = "main"
+          names = ["_25._tcp.mail.example.com"]
+
+          [[certificate.hook]]
+          type = "systemd-reload"
+          unit = "postfix.service"
+
+          [[certificate.hook]]
+          type = "systemd-restart"
+          unit = "postfix.service"
+
+          [[certificate.hook]]
+          type = "command"
+          command = ["/usr/local/bin/deploy-cert"]
+    "#;
+
+    /// Adds to `found` each table of `value`, by its JSON pointer and by the
+    /// keys that lead to it.
+    fn add_tables(value: &Value, pointer: &str, path: &[String], found: &mut Vec<Pointed>) {
+        match value {
+            Value::Object(keys) => {
+                found.push((pointer.to_owned(), path.to_vec()));
+                for (key, value) in keys {
+                    let path = [path, std::slice::from_ref(key)].concat();
+                    add_tables(value, &format!("{pointer}/{key}"), &path, found);
+                }
+            }
+            Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    add_tables(item, &format!("{pointer}/{index}"), path, found);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    type Pointed = (String, Vec<String>);
+
+    #[test]
+    fn refuses_a_key_that_it_doesnt_know_in_every_table() {
+        let schema = schema().to_value();
+        let file: toml::Table = toml::from_str(EVERY_TABLE).unwrap();
+        toml::from_str::<Config>(EVERY_TABLE).unwrap();
+        let file = serde_json::to_value(file).unwrap();
+        let mut tables = Vec::new();
+        add_tables(&file, "", &[], &mut tables);
+
+        let mut tried = BTreeSet::new();
+        let mut taken = Vec::new();
+        for (pointer, path) in tables {
+            let (name, candidates) = find(&schema, &path).unwrap();
+            if candidates[0]["additionalProperties"].is_object() {
+                // The file names the keys of this table.
+                continue;
+            }
+            let mut file = file.clone();
+            let table = file.pointer_mut(&pointer).unwrap();
+            tried.insert((name.clone(), table["type"].as_str().map(str::to_owned)));
+            table["mistyped"] = 1.into();
+            let text = toml::to_string(&file).unwrap();
+            let refused = toml::from_str::<Config>(&text)
+                .is_err_and(|error| error.message().contains("unknown field `mistyped`"));
+            if !refused {
+                taken.push(format!("[{name}], at {pointer}"));
+            }
+        }
+        assert!(
+            taken.is_empty(),
+            "certforge doesn't refuse a key that it doesn't know, by its name, in {taken:#?}: \
+             give the type of the table in src/config.rs `deny_unknown_fields`"
+        );
+
+        let missing: BTreeSet<(String, Option<String>)> = settings(&schema)
+            .into_iter()
+            .map(|(name, setting)| {
+                let (table, key) = name.rsplit_once('.').unwrap_or(("", &name));
+                let kind = setting.get("const").filter(|_| key == "type");
+                let kind = kind.and_then(Value::as_str).map(str::to_owned);
+                (table.to_owned(), kind)
+            })
+            .filter(|(table, kind)| {
+                !tried.iter().any(|(tried, tried_kind)| {
+                    tried == table && (kind.is_none() || kind == tried_kind)
+                })
+            })
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "EVERY_TABLE has no table, of this type if it has one, for {missing:#?}: add it, so \
+             that the test tries it"
+        );
+    }
+
+    #[test]
+    fn takes_every_configuration_in_the_docs() {
+        let schema = schema().to_value();
+        let mut pages: Vec<PathBuf> = fs::read_dir(docs())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "md"))
+            .collect();
+        pages.push(root().join("README.md"));
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        let (mut blocks, mut whole, mut errors) = (0, 0, Vec::new());
+        for page in pages {
+            let text = fs::read_to_string(&page).unwrap();
+            let page = page.file_name().unwrap().display();
+            for block in text.split("\n```toml\n").skip(1) {
+                let block = block.split_once("\n```").unwrap().0;
+                blocks += 1;
+                for Named { path, .. } in named(block) {
+                    if find(&schema, &path).is_none() {
+                        errors.push(format!("{page}: {}, which isn't a key", path.join(".")));
+                    }
+                }
+                if block.contains("[acme]") {
+                    whole += 1;
+                    fs::write(&path, block).unwrap();
+                    if let Err(error) = Config::load(&path) {
+                        errors.push(format!("{page}: {error}, in {block}"));
+                    }
+                }
+            }
+        }
+        assert!(
+            blocks > 10 && whole > 5,
+            "found {blocks} blocks of TOML in the docs, {whole} of them with [acme]"
+        );
+        assert!(
+            errors.is_empty(),
+            "certforge refuses what the docs show: {errors:#?}"
+        );
+    }
+
     #[test]
     fn refuses_what_the_configuration_doesnt_take() {
         let schema = schema().to_value();
