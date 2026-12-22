@@ -224,6 +224,6 @@ trusts. Its directory is
 These are defects of the current version. Each entry goes once a release
 fixes it.
 
-- **RSA keys.** `config-check` takes `key_type = "rsa2048"` and
-  `"rsa4096"`, but the renewal fails with `RSA key generation not yet
+- **RSA keys.** `config-check` takes `key_type = "rsa-2048"` and
+  `"rsa-4096"`, but the renewal fails with `RSA key generation not yet
   supported`. Use `ecdsa-p256` or `ecdsa-p384`.

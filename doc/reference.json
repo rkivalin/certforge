@@ -389,7 +389,7 @@
             },
             "key_type": {
               "default": "ecdsa-p256",
-              "description": "The type of the key, ECDSA with one of two curves. When the type changes, the next renewal makes a new key of the new type.\n\n`config-check` also takes `\"rsa2048\"` and `\"rsa4096\"`, but certforge can neither make nor use an RSA key: the renewal of a certificate with one of them fails with `RSA key generation not yet supported`, and no certificate is issued.",
+              "description": "The type of the key, ECDSA with one of two curves. When the type changes, the next renewal makes a new key of the new type.\n\n`config-check` also takes `\"rsa-2048\"` and `\"rsa-4096\"`, but certforge can neither make nor use an RSA key: the renewal of a certificate with one of them fails with `RSA key generation not yet supported`, and no certificate is issued.",
               "oneOf": [
                 {
                   "const": "ecdsa-p256",

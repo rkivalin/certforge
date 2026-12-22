@@ -122,6 +122,10 @@ Newest first.
   `config-check` of the new version, from the archive of the binary, on the
   configuration: `sudo ./certforge config-check`. Remove or correct what it
   names. A setting that now takes effect may change what certforge does.
+- **The RSA key types are named `rsa-2048` and `rsa-4096`.** 0.x took
+  `rsa2048` and `rsa4096`, though it could issue no certificate with them.
+  A configuration with one of these names stops every command: write the
+  new name in [`key_type`](configuration.md#certificatekey_type).
 - **An account or a key that doesn't load stops certforge.** 0.x took a
   file that it couldn't read, decrypt or parse for a missing one, and wrote
   a new account or a new key over it. Now `failed to load the ACME account

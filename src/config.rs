@@ -323,7 +323,7 @@ pub struct CertificateConfig {
     /// The type of the key, ECDSA with one of two curves. When the type
     /// changes, the next renewal makes a new key of the new type.
     ///
-    /// `config-check` also takes `"rsa2048"` and `"rsa4096"`, but certforge
+    /// `config-check` also takes `"rsa-2048"` and `"rsa-4096"`, but certforge
     /// can neither make nor use an RSA key: the renewal of a certificate with
     /// one of them fails with `RSA key generation not yet supported`, and no
     /// certificate is issued.
@@ -454,9 +454,11 @@ pub enum KeyType {
     /// ECDSA with the curve P-384.
     EcdsaP384,
     /// RSA of 2048 bits, which certforge can neither make nor use.
+    #[serde(rename = "rsa-2048")]
     #[cfg_attr(test, schemars(skip))]
     Rsa2048,
     /// RSA of 4096 bits, which certforge can neither make nor use.
+    #[serde(rename = "rsa-4096")]
     #[cfg_attr(test, schemars(skip))]
     Rsa4096,
 }
@@ -1150,6 +1152,22 @@ solvers = ["dns", "http"]
         // Mixed cert
         let mixed = &config.certificates[1];
         assert_eq!(mixed.solvers.as_ref().unwrap(), &vec!["dns", "http"]);
+    }
+
+    #[test]
+    fn names_a_key_type_as_status_shows_it() {
+        for name in ["ecdsa-p256", "ecdsa-p384", "rsa-2048", "rsa-4096"] {
+            let key_type = KeyType::deserialize(toml::Value::from(name)).unwrap();
+            assert_eq!(key_type.to_string(), name);
+        }
+        let error = KeyType::deserialize(toml::Value::from("rsa2048")).unwrap_err();
+        assert!(
+            error.to_string().starts_with(
+                "unknown variant `rsa2048`, expected one of \
+                 `ecdsa-p256`, `ecdsa-p384`, `rsa-2048`, `rsa-4096`"
+            ),
+            "{error}"
+        );
     }
 
     #[test]

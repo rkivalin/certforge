@@ -188,8 +188,8 @@ reference pages of the docs on kivalin.dev. Three places make it:
   as strings, and the description of the tag `type`. The enums of a
   setting with a default derive `Serialize` in the tests as well, which
   schemars needs to write the default. `schemars(skip)` leaves out the key
-  types that the file takes and certforge can't use, `rsa2048` and
-  `rsa4096`, which the description of `key_type` names, and the DANE usages
+  types that the file takes and certforge can't use, `rsa-2048` and
+  `rsa-4096`, which the description of `key_type` names, and the DANE usages
   that `config-check` refuses by name, `ta` and `pkix-ta`, which that of
   `usage` names.
 
