@@ -61,9 +61,8 @@ data come from the certificate as certforge issued it, by the
 [`matching`](configuration.md#certificatedanematching) of the block, whose
 defaults make it a `3 1 1` record: DANE-EE, the public key, its SHA-256
 hash. That is the form that RFC 7672 recommends for SMTP, and the one that
-the rest of this page assumes. With `usage = "ta"` or `"pkix-ta"`, the
-record isn't one that a client looks for
-([Known problems](troubleshooting.md#known-problems)).
+the rest of this page assumes. certforge publishes no record of the
+certificate of an authority, DANE-TA or PKIX-TA.
 
 The DNS server's key needs a grant for the TLSA records of the names, as
 in [Dynamic updates and their

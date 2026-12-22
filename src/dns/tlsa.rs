@@ -190,4 +190,92 @@ mod tests {
 
         assert_eq!(record.association_data, record_from_key.association_data);
     }
+
+    const CERTIFICATE: &str = "\
+-----BEGIN CERTIFICATE-----
+MIIBiDCCAS2gAwIBAgIUEZWIVV2KLiwta/Y7JRHTwsTdfiUwCgYIKoZIzj0EAwIw
+GzEZMBcGA1UEAwwQbWFpbC5leGFtcGxlLmNvbTAeFw0yNjEyMjIwODIzMDJaFw0z
+NjEyMTkwODIzMDJaMBsxGTAXBgNVBAMMEG1haWwuZXhhbXBsZS5jb20wWTATBgcq
+hkjOPQIBBggqhkjOPQMBBwNCAASxXWpPKTRXm5n5qpLoCUTddrbOZiAS6/FZjqUr
+vS5QRatmpUuUewDvs0GPA0v8oVoCcfdOEIaznvdBUyaOxxqFo08wTTAdBgNVHQ4E
+FgQUNZgO7jNSekIrZeGsoKACYvwcDoswDwYDVR0TAQH/BAUwAwEB/zAbBgNVHREE
+FDASghBtYWlsLmV4YW1wbGUuY29tMAoGCCqGSM49BAMCA0kAMEYCIQDZ9rmSzdH6
+AVGe+gHBm1tudbVef/HcGBOu/eTwTS0qrQIhAMCAiO4E2NPHRXHAsgUtALcV6Be2
+ziBCBOQqEN3mB5lb
+-----END CERTIFICATE-----
+";
+
+    /// `openssl x509 -noout -pubkey` of the certificate.
+    const PUBLIC_KEY: &str = "\
+-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEsV1qTyk0V5uZ+aqS6AlE3Xa2zmYg
+EuvxWY6lK70uUEWrZqVLlHsA77NBjwNL/KFaAnH3ThCGs573QVMmjscahQ==
+-----END PUBLIC KEY-----
+";
+
+    #[test]
+    fn computes_the_records_that_openssl_does() {
+        let cert = crate::certs::CertInfo::from_pem(CERTIFICATE).unwrap();
+        let der = |text: &str| hex::encode(pem::parse(text).unwrap().contents());
+
+        // The digests are those of `openssl dgst` on the DER of each.
+        let records = [
+            (
+                DaneSelector::Full,
+                DaneMatching::Full,
+                "0 0",
+                der(CERTIFICATE),
+            ),
+            (
+                DaneSelector::Full,
+                DaneMatching::Sha256,
+                "0 1",
+                "37d08d8d1061c5096fcfc5410355a5296b66d2a10639fa8e24e78f127a0c4133".into(),
+            ),
+            (
+                DaneSelector::Full,
+                DaneMatching::Sha512,
+                "0 2",
+                "c81988bf9994e9f1ecfbdba0e0926a6f4ba68c258223fd1bb6194154a5f3dd8c\
+                 30b6d9950f7ba944e789431d4859e3a1b4f8f9159083b9015abb03098ea23088"
+                    .into(),
+            ),
+            (
+                DaneSelector::Spki,
+                DaneMatching::Full,
+                "1 0",
+                der(PUBLIC_KEY),
+            ),
+            (
+                DaneSelector::Spki,
+                DaneMatching::Sha256,
+                "1 1",
+                "b0ede58dd2af21d627f374fad14c0f31d5fae6d588784bde984697f41d881d7b".into(),
+            ),
+            (
+                DaneSelector::Spki,
+                DaneMatching::Sha512,
+                "1 2",
+                "0a059a831210ad3118f41d6cb68605ca910fedad1298ad257da7aadb95178800\
+                 737a1eb5e10b498a38e1ca335ce94a6bbb6cdc03a954c7f24c1fa5aa94972973"
+                    .into(),
+            ),
+        ];
+        for (usage, number) in [(DaneUsage::Ee, 3), (DaneUsage::PkixEe, 1)] {
+            for (selector, matching, numbers, data) in &records {
+                let record = TlsaRecord::from_certificate(
+                    &cert.leaf_der,
+                    &cert.spki_der,
+                    &usage,
+                    selector,
+                    matching,
+                )
+                .unwrap();
+                assert_eq!(
+                    record.to_rdata_string(),
+                    format!("{number} {numbers} {data}")
+                );
+            }
+        }
+    }
 }

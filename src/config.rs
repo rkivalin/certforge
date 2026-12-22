@@ -488,9 +488,9 @@ pub struct DaneConfig {
     pub dns: String,
 
     /// The certificate usage of the record. certforge computes the record from
-    /// the certificate that it issued, whatever the usage, so `"ta"` and
-    /// `"pkix-ta"`, which name the certificate of an authority, don't give
-    /// what a client looks for.
+    /// the certificate that it issued, so `config-check` refuses `"ta"`
+    /// (DANE-TA, 2) and `"pkix-ta"` (PKIX-TA, 0), which name the certificate of
+    /// an authority.
     #[serde(default = "default_dane_usage")]
     pub usage: DaneUsage,
     /// What the record matches.
@@ -530,6 +530,7 @@ pub enum DaneUsage {
     /// PKIX-TA, 0: the certificate of an authority that the chain of the
     /// server's certificate has, which a client also validates as usual.
     #[serde(rename = "pkix-ta")]
+    #[cfg_attr(test, schemars(skip))]
     PkixTa,
     /// PKIX-EE, 1: the certificate of the server, which a client also
     /// validates as usual.
@@ -538,6 +539,7 @@ pub enum DaneUsage {
     /// DANE-TA, 2: the certificate of an authority that the chain of the
     /// server's certificate has, as a trust anchor of its own.
     #[serde(rename = "ta")]
+    #[cfg_attr(test, schemars(skip))]
     Ta,
     /// DANE-EE, 3: the certificate of the server, whatever its chain.
     #[serde(rename = "ee")]
@@ -907,6 +909,12 @@ impl Config {
                     return Err(Error::Config(format!(
                         "certificate {}: dane block has empty names",
                         cert.name
+                    )));
+                }
+                if matches!(dane.usage, DaneUsage::Ta | DaneUsage::PkixTa) {
+                    return Err(Error::Config(format!(
+                        "certificate {}: certforge can't publish a DANE record of the authority's certificate, which usage '{}' names (use 'ee' or 'pkix-ee')",
+                        cert.name, dane.usage
                     )));
                 }
                 if !self.dns.contains_key(&dane.dns) {
@@ -1490,5 +1498,55 @@ cert_path = "/etc/certforge/certs/web.pem"
         let config: Config = toml::from_str(toml).unwrap();
         let err = config.validate().unwrap_err();
         assert!(err.to_string().contains("no solver configured"));
+    }
+
+    #[test]
+    fn validation_rejects_the_dane_usages_of_an_authority() {
+        let check = |usage: &str| {
+            let config: Config = toml::from_str(&format!(
+                r#"
+[acme]
+account_key_path = "/etc/certforge/account.key"
+contact = ["mailto:admin@example.com"]
+
+[dns.main]
+server = "ns1.example.com"
+zone = "example.com"
+tsig_key_path = "/etc/certforge/tsig.key"
+tsig_key_name = "certforge."
+
+[solver.dns]
+type = "dns-01"
+dns = "main"
+
+[[certificate]]
+name = "mail"
+domains = ["mail.example.com"]
+solver = "dns"
+key_path = "/etc/certforge/keys/mail.key"
+cert_path = "/etc/certforge/certs/mail.pem"
+
+[[certificate.dane]]
+dns = "main"
+names = ["_25._tcp.mail.example.com"]
+{usage}
+"#
+            ))
+            .unwrap();
+            config.validate().map_err(|e| e.to_string())
+        };
+
+        for usage in ["", r#"usage = "ee""#, r#"usage = "pkix-ee""#] {
+            assert_eq!(check(usage), Ok(()), "{usage}");
+        }
+        for usage in ["ta", "pkix-ta"] {
+            assert_eq!(
+                check(&format!(r#"usage = "{usage}""#)),
+                Err(format!(
+                    "config error: certificate mail: certforge can't publish a DANE record of the \
+                     authority's certificate, which usage '{usage}' names (use 'ee' or 'pkix-ee')"
+                ))
+            );
+        }
     }
 }

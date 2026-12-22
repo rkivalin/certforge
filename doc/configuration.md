@@ -408,12 +408,10 @@ no DNS client has.
 
 ### `certificate.dane.usage`
 
-The certificate usage of the record: `"ee"` (DANE-EE, 3), `"ta"` (DANE-TA,
-2), `"pkix-ee"` (PKIX-EE, 1) or `"pkix-ta"` (PKIX-TA, 0). Default:
-`"ee"`. certforge computes the record from the certificate that it issued,
-whatever the usage, so `ta` and `pkix-ta`, which name the certificate of
-an authority, don't give what a client looks for
-([Known problems](troubleshooting.md#known-problems)).
+The certificate usage of the record: `"ee"` (DANE-EE, 3) or `"pkix-ee"`
+(PKIX-EE, 1). Default: `"ee"`. certforge computes the record from the
+certificate that it issued, so `config-check` refuses `"ta"` (DANE-TA, 2)
+and `"pkix-ta"` (PKIX-TA, 0), which name the certificate of an authority.
 
 ### `certificate.dane.selector`
 

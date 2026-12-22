@@ -413,6 +413,14 @@ mod tests {
                 "certificate[0].dane[0].matching",
             ),
             (
+                "[certificate.dane]\nusage = \"ta\"\n",
+                "certificate[0].dane[0].usage",
+            ),
+            (
+                "[certificate.dane]\nusage = \"pkix-ta\"\n",
+                "certificate[0].dane[0].usage",
+            ),
+            (
                 "[[certificate.hook]]\ntype = \"systemd-reload\"\n",
                 "certificate[0].hook[1]",
             ),

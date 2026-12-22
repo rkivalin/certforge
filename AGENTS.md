@@ -42,7 +42,7 @@ problem removes its entry, and the pointers to it, in the same commit.
 - `config.rs` reads the configuration and checks it, as every command
   does when it loads it: what refers to what, that each DNS-01 name and
   TLSA name falls in a zone of its DNS client, that no IP address has a
-  DNS-01 solver. A key that it doesn't know is ignored.
+  DNS-01 solver, that no DANE usage names an authority. A key that it doesn't know is ignored.
 - `renew.rs` is a run of `renew` or `issue`. For each certificate, it
   decides whether it is due (`certs.rs`) and which key it gets (the one
   on disk, a new one, or a rotated one, whose TLSA records `pre_publish`
@@ -170,7 +170,9 @@ reference pages of the docs on kivalin.dev. Three places make it:
   setting with a default derive `Serialize` in the tests as well, which
   schemars needs to write the default. `schemars(skip)` leaves out the key
   types that the file takes and certforge can't use, `rsa2048` and
-  `rsa4096`, which the description of `key_type` names.
+  `rsa4096`, which the description of `key_type` names, and the DANE usages
+  that `config-check` refuses by name, `ta` and `pkix-ta`, which that of
+  `usage` names.
 
 `CERTFORGE_UPDATE_REFERENCE=1 cargo test reference` writes
 `doc/reference.json` again, and runs the other tests of `reference.rs` and

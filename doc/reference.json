@@ -251,21 +251,11 @@
                   },
                   "usage": {
                     "default": "ee",
-                    "description": "The certificate usage of the record. certforge computes the record from the certificate that it issued, whatever the usage, so `\"ta\"` and `\"pkix-ta\"`, which name the certificate of an authority, don't give what a client looks for.",
+                    "description": "The certificate usage of the record. certforge computes the record from the certificate that it issued, so `config-check` refuses `\"ta\"` (DANE-TA, 2) and `\"pkix-ta\"` (PKIX-TA, 0), which name the certificate of an authority.",
                     "oneOf": [
-                      {
-                        "const": "pkix-ta",
-                        "description": "PKIX-TA, 0: the certificate of an authority that the chain of the server's certificate has, which a client also validates as usual.",
-                        "type": "string"
-                      },
                       {
                         "const": "pkix-ee",
                         "description": "PKIX-EE, 1: the certificate of the server, which a client also validates as usual.",
-                        "type": "string"
-                      },
-                      {
-                        "const": "ta",
-                        "description": "DANE-TA, 2: the certificate of an authority that the chain of the server's certificate has, as a trust anchor of its own.",
                         "type": "string"
                       },
                       {

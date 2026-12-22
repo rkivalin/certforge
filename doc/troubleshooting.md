@@ -51,6 +51,7 @@ refers to, and ignores a key that it doesn't know
 | `certificate …: no solver configured for domain '…' (set solver, solvers, or default_solver)` | The certificate names no solver, and there is no `default_solver`. A `default_solver` written below `[acme]` belongs to `[acme]` and is ignored: move it above. |
 | `certificate …: domain '…' does not match any zone in dns.… ([…])` | The DNS client of the domain's DNS-01 solver has no zone that `_acme-challenge.` and the domain falls in ([`zones`](configuration.md#dnsnamezones)). |
 | `certificate …: DANE name '…' does not match any zone in dns.… ([…])` | The same for a TLSA name of a DANE block. |
+| `certificate …: certforge can't publish a DANE record of the authority's certificate, which usage '…' names (use 'ee' or 'pkix-ee')` | The [`usage`](configuration.md#certificatedaneusage) of a DANE block is `ta` or `pkix-ta`: `ee`, the default, is the one for mail. |
 | `certificate …: DNS-01 solver cannot be used with IP address …` | An address needs HTTP-01 or TLS-ALPN-01 ([Certificates for IP addresses](challenges.md#certificates-for-ip-addresses)). |
 | `certificate …: solvers length (…) must match domains length (…)` | `solvers` needs one entry for each domain. |
 | `certificate …: invalid key_mode '…'`, `… invalid cert_mode '…'` | A mode is an octal number in a string, as `"0640"`. |
@@ -192,6 +193,3 @@ fixes it.
   certificate use different solvers, a challenge can go to the solver of
   another domain, and the order fails. Give each certificate domains that
   one solver can answer for.
-- **DANE usages `ta` and `pkix-ta`.** The record is computed from the
-  certificate that certforge issued, not from that of the authority, which
-  these usages name. Use `ee`.

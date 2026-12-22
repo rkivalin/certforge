@@ -67,6 +67,16 @@ Newest first.
   libgcc, which Debian 12, Ubuntu 22.04 and their successors have. The
   `.deb` no longer depends on the `systemd` package, nor the Arch package
   on `systemd-libs`.
+- **The DANE usages `ta` and `pkix-ta` are refused.** certforge can't
+  publish a record of the authority's certificate, which these usages name:
+  the record that it published for them was made from the server's own
+  certificate, and never matched what a client looks for. A configuration
+  with one of them stops every command. In its DANE block, write
+  [`usage = "ee"`](configuration.md#certificatedaneusage) in place of `ta`,
+  or leave the line out, as `ee` is the default, and `usage = "pkix-ee"` in
+  place of `pkix-ta`. Then run `sudo certforge dane-publish`, which puts
+  the right record in place of the wrong one: a renewal does it only once
+  the certificate is due.
 - **`certforge --version` prints the version**, which 0.x had no option
   for.
 - **The source has no `PKGBUILD` and no `debian` folder any more**, and no
