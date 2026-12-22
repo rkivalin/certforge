@@ -296,28 +296,28 @@ async fn renew_certificate(
         .create_order(&cert_config.domains, cert_config.profile.as_deref())
         .await?;
 
-    // Collect challenges
-    let challenges = AcmeClient::collect_challenges(&mut order, &desired_types).await?;
-
-    // Present all challenges
-    for (domain, challenge) in &challenges {
-        let solver = &solvers[solver_names[*domain]];
-        solver.present(challenge).await?;
-    }
-
-    // Run ACME flow, ensuring cleanup happens even on failure
+    let mut presented = Vec::new();
     let order_result = async {
-        // Wait for DNS propagation (use the longest delay of the certificate's solvers)
-        let delays = solver_names
+        let challenges = AcmeClient::collect_challenges(&mut order, &desired_types).await?;
+        for (domain, challenge) in challenges {
+            let solver = &solvers[solver_names[domain]];
+            solver.present(&challenge).await?;
+            presented.push((solver, challenge));
+        }
+
+        // Wait for DNS propagation (use the longest delay of the solvers that presented one)
+        let delays = presented
             .iter()
-            .filter_map(|&name| solvers[name].propagation_delay());
+            .filter_map(|(solver, _)| solver.propagation_delay());
         if let Some(delay) = delays.max() {
             tracing::debug!(seconds = delay.as_secs(), "waiting for DNS propagation");
             tokio::time::sleep(delay).await;
         }
 
-        tracing::debug!(name = %cert_config.name, "setting challenges ready");
-        AcmeClient::set_challenges_ready(&mut order, &desired_types).await?;
+        if !presented.is_empty() {
+            tracing::debug!(name = %cert_config.name, "setting challenges ready");
+            AcmeClient::set_challenges_ready(&mut order, &desired_types).await?;
+        }
 
         tracing::debug!(name = %cert_config.name, "finalizing order");
         AcmeClient::finalize_order(&mut order, csr.der()).await?;
@@ -327,9 +327,8 @@ async fn renew_certificate(
     }
     .await;
 
-    // Always clean up challenges
-    for (domain, challenge) in &challenges {
-        let solver = &solvers[solver_names[*domain]];
+    // Clean up what was presented, whatever failed after it
+    for (solver, challenge) in &presented {
         if let Err(e) = solver.cleanup(challenge).await {
             tracing::warn!(identifier = %challenge.identifier, error = %e, "failed to clean up challenge");
         }
@@ -1030,40 +1029,51 @@ pre_publish = true
     /// <identifier>` and `<solver> cleans up <identifier>`.
     type Journal = Arc<Mutex<Vec<String>>>;
 
-    /// A solver that writes down what it is asked to do.
+    /// A solver that writes down what it is asked to do, and fails to do what
+    /// is in `failing`.
     struct Recorder {
         name: String,
         journal: Journal,
+        failing: Vec<String>,
     }
 
     impl Recorder {
-        fn note(&self, what: &str, challenge: &ChallengeInfo) {
+        fn note(&self, what: &str, challenge: &ChallengeInfo) -> Result<()> {
             let line = format!("{} {what} {}", self.name, challenge.identifier);
-            self.journal.lock().unwrap().push(line);
+            self.journal.lock().unwrap().push(line.clone());
+            if self.failing.contains(&line) {
+                return Err(Error::Solver(line));
+            }
+            Ok(())
         }
     }
 
     #[async_trait::async_trait]
     impl Solver for Recorder {
         async fn present(&self, challenge: &ChallengeInfo) -> Result<()> {
-            self.note("presents", challenge);
-            Ok(())
+            self.note("presents", challenge)
         }
 
         async fn cleanup(&self, challenge: &ChallengeInfo) -> Result<()> {
-            self.note("cleans up", challenge);
-            Ok(())
+            self.note("cleans up", challenge)
         }
     }
 
     /// Renews the first certificate of `config` at `ca` with recorders in place
-    /// of its solvers, and returns what they were asked to do.
-    async fn record(ca: &TestCa, config: &Config, directory: &Path) -> (Result<()>, Vec<String>) {
+    /// of its solvers, which fail to do what is in `failing`. Returns the error
+    /// of the renewal, if any, and what they were asked to do.
+    async fn record(
+        ca: &TestCa,
+        config: &Config,
+        directory: &Path,
+        failing: &[&str],
+    ) -> (Option<String>, Vec<String>) {
         let journal = Journal::default();
         let recorder = |name: &String| -> Box<dyn Solver> {
             Box::new(Recorder {
                 name: name.clone(),
                 journal: journal.clone(),
+                failing: failing.iter().map(|&line| line.to_owned()).collect(),
             })
         };
         let names = config.solver.keys();
@@ -1080,7 +1090,7 @@ pre_publish = true
         let mut state = State::default();
         let result = renew_certificate(&run, &acme, &config.certificates[0], &mut state).await;
         let lines = journal.lock().unwrap().clone();
-        (result.map(|_| ()), lines)
+        (result.err().map(|error| error.to_string()), lines)
     }
 
     const ALL_SOLVERS: &str = "[dns.main]\nserver = \"127.0.0.1\"\nzone = \"example.com\"\n\
@@ -1106,8 +1116,9 @@ pre_publish = true
         let table = MAIL.replace("domains = [\"mail.example.com\"]\n", &settings);
         let config = config(directory.path(), &format!("{ALL_SOLVERS}{table}"));
 
-        let (result, journal) = record(&TestCa::default(), &config, directory.path()).await;
-        result.unwrap();
+        let ca = TestCa::default();
+        let (error, journal) = record(&ca, &config, directory.path(), &[]).await;
+        assert_eq!(error, None);
         // The CA lists the authorizations from the last domain to the first.
         let expected = [
             "tls presents mail.example.com",
@@ -1122,6 +1133,89 @@ pre_publish = true
             "web cleans up example.com",
         ];
         assert_eq!(journal, expected);
+    }
+
+    /// The certificate `mail` for `one.example.com` and `two.example.com`, of
+    /// which the CA lists the second first.
+    fn two_names(settings: &str) -> String {
+        let names = "\"one.example.com\", \"two.example.com\"";
+        format!("{}{settings}", MAIL.replace("\"mail.example.com\"", names))
+    }
+
+    #[tokio::test]
+    async fn answers_no_challenge_of_a_valid_authorization() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let config = config(directory, &two_names(""));
+        let ca = TestCa::default();
+
+        ca.authorize("one.example.com", "valid");
+        let (error, journal) = record(&ca, &config, directory, &[]).await;
+        assert_eq!(error, None);
+        let pending = [
+            "web presents two.example.com",
+            "web cleans up two.example.com",
+        ];
+        assert_eq!(journal, pending);
+
+        ca.authorize("two.example.com", "valid");
+        let (error, journal) = record(&ca, &config, directory, &[]).await;
+        assert_eq!(error, None);
+        assert_eq!(journal, [""; 0]);
+
+        ca.authorize("one.example.com", "expired");
+        let (error, journal) = record(&ca, &config, directory, &[]).await;
+        let expected = "ACME error: the authorization for one.example.com is expired";
+        assert_eq!(error.as_deref(), Some(expected));
+        assert_eq!(journal, [""; 0]);
+    }
+
+    #[tokio::test]
+    async fn cleans_up_what_it_presented_whatever_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let config = config(directory, &two_names(""));
+        let ca = TestCa::default();
+        let both = [
+            "web presents two.example.com",
+            "web presents one.example.com",
+            "web cleans up two.example.com",
+            "web cleans up one.example.com",
+        ];
+
+        let (error, journal) = record(&ca, &config, directory, &both[1..3]).await;
+        assert_eq!(
+            error.as_deref(),
+            Some("solver error: web presents one.example.com"),
+            "the first error, and not that of the cleanup"
+        );
+        assert_eq!(journal, both[..3]);
+
+        let (error, journal) = record(&ca, &config, directory, &both[2..]).await;
+        assert_eq!(error, None, "a cleanup that fails fails no renewal");
+        assert_eq!(journal, both);
+
+        // Nothing listens there.
+        ca.check("http-01", free_address(30));
+        let (error, journal) = record(&ca, &config, directory, &[]).await;
+        assert_eq!(error.as_deref(), Some("ACME error: order became invalid"));
+        assert_eq!(journal, both);
+    }
+
+    #[tokio::test]
+    async fn leaves_no_file_in_a_webroot_when_another_solver_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let held = std::net::TcpListener::bind("127.87.37.31:0").unwrap();
+        let address = held.local_addr().unwrap();
+        let server = format!("[solver.server]\ntype = \"tls-alpn-01\"\nlisten = \"{address}\"\n");
+        let table = two_names("solvers = [\"server\", \"web\"]\n");
+        let config = config(directory, &format!("{server}{table}"));
+
+        let error = renew(&TestCa::default(), &config, directory).await;
+        assert_eq!(error.as_deref(), Some("1 failed: the renewal of mail"));
+        let tokens = directory.join("webroot/.well-known/acme-challenge");
+        assert_eq!(fs::read_dir(tokens).unwrap().count(), 0);
     }
 
     #[tokio::test]

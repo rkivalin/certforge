@@ -36,6 +36,9 @@ struct Inner {
     /// How many more requests get no answer.
     unreachable: usize,
     refused: HashSet<String>,
+    /// The status that the authorizations of a name start with, if they aren't
+    /// pending.
+    statuses: HashMap<String, &'static str>,
     /// Where to check the challenges, by their type.
     checked: HashMap<String, SocketAddr>,
     accounts: usize,
@@ -66,6 +69,13 @@ impl TestCa {
     /// Has the CA refuse the orders with this name.
     pub fn refuse(&self, name: &str) {
         self.0.lock().unwrap().refused.insert(name.to_owned());
+    }
+
+    /// Has the authorization for this name be `status` in each new order, such
+    /// as `valid` for one that the CA uses again.
+    pub fn authorize(&self, name: &str, status: &'static str) {
+        let statuses = &mut self.0.lock().unwrap().statuses;
+        statuses.insert(name.to_owned(), status);
     }
 
     /// Has the CA check the challenges of a type, `http-01` or `tls-alpn-01`,
@@ -103,6 +113,10 @@ impl TestCa {
         let (name, address) = {
             let inner = self.0.lock().unwrap();
             let name = inner.orders[order].authorizations[which].name.clone();
+            assert_eq!(
+                inner.orders[order].authorizations[which].status, "pending",
+                "the challenge of {name} is set ready again"
+            );
             (name, inner.checked.get(challenge_type).copied())
         };
         let passed = match (address, challenge_type) {
@@ -153,8 +167,8 @@ impl TestCa {
                     return response.body(problem.to_string()).unwrap();
                 }
                 let authorizations = names.into_iter().map(|name| Authorization {
+                    status: inner.statuses.get(&name).copied().unwrap_or("pending"),
                     name,
-                    status: "pending",
                 });
                 inner.orders.push(Order {
                     authorizations: authorizations.collect(),
@@ -176,7 +190,9 @@ impl TestCa {
                     Err(_) if wildcard.is_some() => ("dns", &["dns-01"][..]),
                     Err(_) => ("dns", &["dns-01", "http-01", "tls-alpn-01"][..]),
                 };
-                let challenges = types.iter().map(|each| challenge(number, which, each));
+                let challenges = types
+                    .iter()
+                    .map(|each| challenge(number, which, each, status));
                 let mut authorization = json!({
                     "status": status,
                     "identifier": { "type": kind, "value": wildcard.unwrap_or(name) },
@@ -189,7 +205,7 @@ impl TestCa {
             }
             "challenge" => {
                 let which = parts.next().unwrap().parse().unwrap();
-                challenge(number, which, parts.next().unwrap())
+                challenge(number, which, parts.next().unwrap(), "processing")
             }
             "finalize" => {
                 let csr = URL_SAFE_NO_PAD.decode(payload["csr"].as_str().unwrap());
@@ -212,12 +228,17 @@ fn token(order: usize, which: usize) -> String {
     format!("token-{order}-{which}")
 }
 
-fn challenge(order: usize, which: usize, challenge_type: &str) -> Value {
+/// A challenge of an authorization that has `status`.
+fn challenge(order: usize, which: usize, challenge_type: &str, status: &str) -> Value {
+    let status = match status {
+        "valid" | "invalid" | "processing" => status,
+        _ => "pending",
+    };
     json!({
         "type": challenge_type,
         "url": format!("{URL}/challenge/{order}/{which}/{challenge_type}"),
         "token": token(order, which),
-        "status": "pending",
+        "status": status,
     })
 }
 
@@ -246,15 +267,15 @@ impl Order {
     }
 
     fn status(&self) -> &'static str {
-        let has = |status| self.authorizations.iter().any(|each| each.status == status);
+        let mut statuses = self.authorizations.iter().map(|each| each.status);
         if self.certificate.is_some() {
             "valid"
-        } else if has("invalid") {
-            "invalid"
-        } else if has("pending") {
+        } else if statuses.clone().all(|status| status == "valid") {
+            "ready"
+        } else if statuses.all(|status| ["valid", "pending"].contains(&status)) {
             "pending"
         } else {
-            "ready"
+            "invalid"
         }
     }
 

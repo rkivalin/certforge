@@ -3,8 +3,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use instant_acme::{
-    Account, AccountBuilder, AccountCredentials, ChallengeType, Identifier, NewAccount, NewOrder,
-    Order, OrderStatus,
+    Account, AccountBuilder, AccountCredentials, AuthorizationStatus, ChallengeType, Identifier,
+    NewAccount, NewOrder, Order, OrderStatus,
 };
 
 use crate::certs::canonical;
@@ -173,8 +173,11 @@ impl AcmeClient {
         Ok(order)
     }
 
-    /// Collect challenge info from an order, each with the index in
-    /// `desired_types` of the domain that it validates.
+    /// Collect info on the challenges of an order that are to be answered, each
+    /// with the index in `desired_types` of the domain that it validates. A
+    /// domain whose authorization is valid already has none, and neither has an
+    /// order that is ready. An authorization that can't become valid any more
+    /// is an error.
     ///
     /// `desired_types` has the domains of the order, each with the challenge
     /// type to use for it. The CA lists the authorizations in any order.
@@ -183,6 +186,9 @@ impl AcmeClient {
         desired_types: &[(&str, ChallengeType)],
     ) -> Result<Vec<(usize, ChallengeInfo)>> {
         let mut challenges = Vec::new();
+        if order.state().status == OrderStatus::Ready {
+            return Ok(challenges);
+        }
 
         let mut auths = order.authorizations();
         while let Some(auth_result) = auths.next().await {
@@ -190,6 +196,20 @@ impl AcmeClient {
             let identifier = auth.identifier().to_string();
             let index = domain_index(&identifier, desired_types)?;
             let desired = desired_types[index].1.clone();
+
+            match auth.status {
+                AuthorizationStatus::Pending => {}
+                AuthorizationStatus::Valid => {
+                    tracing::debug!(%identifier, "the CA has a valid authorization, no challenge to answer");
+                    continue;
+                }
+                status => {
+                    let status = format!("{status:?}").to_lowercase();
+                    return Err(Error::Acme(instant_acme::Error::Other(
+                        format!("the authorization for {identifier} is {status}").into(),
+                    )));
+                }
+            }
 
             let challenge = auth.challenge(desired.clone()).ok_or_else(|| {
                 Error::Acme(instant_acme::Error::Other(
@@ -214,7 +234,7 @@ impl AcmeClient {
         Ok(challenges)
     }
 
-    /// Set all challenges as ready.
+    /// Set the challenges that `collect_challenges` returned as ready.
     pub async fn set_challenges_ready(
         order: &mut Order,
         desired_types: &[(&str, ChallengeType)],
@@ -222,6 +242,9 @@ impl AcmeClient {
         let mut auths = order.authorizations();
         while let Some(auth_result) = auths.next().await {
             let mut auth = auth_result?;
+            if auth.status != AuthorizationStatus::Pending {
+                continue;
+            }
             let index = domain_index(&auth.identifier().to_string(), desired_types)?;
             let desired = desired_types[index].1.clone();
 

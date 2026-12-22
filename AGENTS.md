@@ -378,11 +378,12 @@ rm -rf "$try"
   `SSL_CERT_FILE` names a file of them, as `cf` does with the root that
   signs Pebble's HTTPS at `https://localhost:14000/dir`.
 - `PEBBLE_VA_NOSLEEP=1` saves a random wait before each validation, and
-  `PEBBLE_AUTHZREUSE=0` has nearly every order validate its challenges
-  again, where Pebble would otherwise reuse a valid authorization for half
-  of them. certforge readies the challenge of a valid authorization all
-  the same, which Pebble refuses: such an order fails with
-  `Cannot update challenge with status valid`, and the next one passes.
+  `PEBBLE_AUTHZREUSE=0` has nearly every order validate its names again,
+  where Pebble would otherwise use the valid authorizations of an account
+  again half of the time, for which certforge presents nothing: the solver
+  that is tried would sit idle. `PEBBLE_AUTHZREUSE=100` tries just that: an
+  order for names that were validated before goes straight to its
+  certificate. Pebble lists the authorizations of an order at random.
   For an order that names no profile, Pebble picks one of its two at
   random, `default`, of 90 days, or `shortlived`, of 6, so the
   configuration names one: `renew` finds a certificate due within 30

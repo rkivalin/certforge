@@ -2,7 +2,9 @@
 
 Before it issues a certificate, the CA has certforge prove that it controls
 each of the certificate's domains: it sets a challenge for each, which
-certforge answers with the solver of the domain. A solver,
+certforge answers with the solver of the domain. A CA may skip this for a
+domain that passed a challenge for the same account not long ago, and
+certforge then presents nothing for it. A solver,
 [`[solver.<name>]`](configuration.md#solvername), answers one type of
 challenge:
 
