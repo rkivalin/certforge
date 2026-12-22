@@ -43,6 +43,8 @@ struct Inner {
     /// Where to check the challenges, by their type.
     checked: HashMap<String, SocketAddr>,
     accounts: usize,
+    /// The URLs of the accounts that were deactivated, whose requests fail.
+    deactivated: HashSet<String>,
     orders: Vec<Order>,
 }
 
@@ -157,6 +159,12 @@ impl TestCa {
                     .status(StatusCode::CREATED)
                     .header("Location", account);
                 json!({ "status": "valid" })
+            }
+            "account" => {
+                let status = payload["status"].as_str().unwrap();
+                assert_eq!(status, "deactivated", "the CA changes nothing else");
+                inner.deactivated.insert(format!("{URL}{path}"));
+                json!({ "status": status })
             }
             "new-order" => {
                 let identifiers = payload["identifiers"].as_array().unwrap();
@@ -354,11 +362,24 @@ impl HttpClient for TestCa {
             }
             let path = request.uri().path().to_owned();
             let body = request.into_body().collect().await.unwrap().to_bytes();
-            let payload = serde_json::from_slice::<Value>(&body)
-                .ok()
-                .and_then(|jws| URL_SAFE_NO_PAD.decode(jws["payload"].as_str()?).ok())
-                .and_then(|payload| serde_json::from_slice(&payload).ok())
-                .unwrap_or_default();
+            let jws: Value = serde_json::from_slice(&body).unwrap_or_default();
+            let part = |name: &str| -> Value {
+                let part = jws[name].as_str().unwrap_or_default();
+                let part = URL_SAFE_NO_PAD.decode(part).unwrap_or_default();
+                serde_json::from_slice(&part).unwrap_or_default()
+            };
+            let payload = part("payload");
+            if let Some(account) = part("protected")["kid"].as_str()
+                && ca.0.lock().unwrap().deactivated.contains(account)
+            {
+                let problem = json!({
+                    "type": "urn:ietf:params:acme:error:unauthorized",
+                    "detail": "the account is deactivated",
+                });
+                let response = Response::builder().status(StatusCode::FORBIDDEN);
+                let body = Full::new(Bytes::from(problem.to_string()));
+                return Ok(BytesResponse::from(response.body(body).unwrap()));
+            }
             if path.starts_with("/challenge/") {
                 ca.validate(&path).await;
             }

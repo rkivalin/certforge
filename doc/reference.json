@@ -15,7 +15,7 @@
         "short": "v"
       },
       {
-        "help": "Have `renew` and `issue` say what they would do, and `dane-publish` print the records",
+        "help": "Say what the command would do, and do none of it",
         "long": "dry-run",
         "short": "n"
       },

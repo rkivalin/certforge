@@ -487,7 +487,8 @@ The options come before the command, as in `certforge --dry-run renew`.
 - `--state-dir DIR`: the directory of the state that certforge keeps
   between runs, which is a key rotation that waits for its TLSA records
   ([Key rotation](dane.md#key-rotation)). Default: `/var/lib/certforge`.
-- `--dry-run`, `-n`: `renew` and `issue` log what they would do, as
+- `--dry-run`, `-n`: the command says what it would do, and does none of it.
+  `renew`, `issue`, `account create` and `account deactivate` log it, as
   `dry-run: would issue certificate`, and `dane-publish` prints the records
   rather than publishing them ([A dry run](#a-dry-run)).
 - `--verbose`, `-v`: more detail in the log. `-v` adds the debug messages
@@ -554,11 +555,22 @@ sudo certforge --dry-run renew
 sudo certforge --dry-run issue --name mail
 ```
 
+`account create` with `--dry-run` logs the directory of the CA and the
+`contact` that it would register an account with, and the file that it would
+write, or replace when there is one. `account deactivate` logs the URL of the
+account that it would deactivate and the file that it would remove, and fails
+as it does without the option when there is no account file. Neither asks the
+CA, so they can't tell whether it would take the account, or still knows it.
+
+```sh
+sudo certforge --dry-run account deactivate
+```
+
 `dane-publish` with `--dry-run` reads the certificates and prints their
 records ([When the records are
 published](dane.md#when-the-records-are-published)). The other commands
-ignore the option: `account create` and `account deactivate` do their work
-all the same.
+change nothing, and do the same with the option as without it: `dane-check`
+asks the DNS server, and `account show` the CA.
 
 ## The environment
 

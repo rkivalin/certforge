@@ -36,7 +36,7 @@ pub struct ChallengeInfo {
 }
 
 /// The file of the account.
-fn account_path(config: &AcmeConfig) -> &Path {
+pub fn account_path(config: &AcmeConfig) -> &Path {
     let credential = config.account_key_credential.as_deref();
     let path = credential.or(config.account_key_path.as_deref());
     path.unwrap_or(Path::new(""))
@@ -55,6 +55,15 @@ async fn load_credentials(config: &AcmeConfig) -> Result<AccountCredentials> {
     .await?;
     serde_json::from_slice(&data)
         .map_err(|e| credentials::load_error(WHAT, account_path(config), e))
+}
+
+/// The URL that the CA knows the account by. Reads its file and asks the CA
+/// nothing.
+pub async fn account_id(config: &AcmeConfig) -> Result<String> {
+    let credentials = load_credentials(config).await?;
+    let credentials = serde_json::to_value(&credentials)
+        .map_err(|e| credentials::load_error(WHAT, account_path(config), e))?;
+    Ok(credentials["id"].as_str().unwrap_or_default().to_owned())
 }
 
 /// The index of the domain that an authorization is for. `identifier` is its
@@ -76,17 +85,12 @@ impl AcmeClient {
     /// Load existing account or create a new one if credentials don't exist.
     /// Credentials that exist and don't load are an error, and stay as they are.
     pub async fn new(config: &AcmeConfig, builder: Builder<'_>) -> Result<Self> {
-        match Self::load_with(config, builder).await {
+        match Self::load(config, builder).await {
             Err(Error::CredentialNotFound { .. }) => {
                 Self::create_with(config, builder, Existing::Refuse).await
             }
             loaded => loaded,
         }
-    }
-
-    /// Load an existing account from credentials. Errors if no credentials exist.
-    pub async fn load(config: &AcmeConfig) -> Result<Self> {
-        Self::load_with(config, &Account::builder).await
     }
 
     /// Whether there is an account that [`AcmeClient::new`] would load rather
@@ -100,7 +104,8 @@ impl AcmeClient {
         }
     }
 
-    async fn load_with(config: &AcmeConfig, builder: Builder<'_>) -> Result<Self> {
+    /// Load an existing account from credentials. Errors if no credentials exist.
+    pub async fn load(config: &AcmeConfig, builder: Builder<'_>) -> Result<Self> {
         let creds = load_credentials(config).await?;
         let path = account_path(config);
         let account = builder()?
@@ -112,8 +117,8 @@ impl AcmeClient {
     }
 
     /// Create a new ACME account and save credentials, over those that exist.
-    pub async fn create(config: &AcmeConfig) -> Result<Self> {
-        Self::create_with(config, &Account::builder, Existing::Replace).await
+    pub async fn create(config: &AcmeConfig, builder: Builder<'_>) -> Result<Self> {
+        Self::create_with(config, builder, Existing::Replace).await
     }
 
     async fn create_with(

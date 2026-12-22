@@ -25,8 +25,10 @@ mod test_ca;
 use std::process::ExitCode;
 
 use clap::Parser;
+use instant_acme::Account;
 use tracing_subscriber::EnvFilter;
 
+use acme::AcmeClient;
 use cli::{AccountAction, Cli, Command};
 
 /// The version of this build: the release version, such as `1.240`, that the
@@ -104,37 +106,69 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 
         Command::Account { action } => {
             let config = config::Config::load(&cli.config)?;
-            match action {
-                AccountAction::Create => {
-                    let client = acme::AcmeClient::create(&config.acme).await?;
-                    println!("Account ID: {}", client.account().id());
-                }
-                AccountAction::Show => {
-                    let client = acme::AcmeClient::load(&config.acme).await?;
-                    println!("Account ID: {}", client.account().id());
-                }
-                AccountAction::Deactivate => {
-                    let client = acme::AcmeClient::load(&config.acme).await?;
-                    let id = client.account().id().to_string();
-                    client.deactivate().await?;
+            account(&Account::builder, &config.acme, action, cli.dry_run).await?;
+        }
+    }
 
-                    // Remove local credentials so show/renew don't use the stale account
-                    if let Some(path) = &config.acme.account_key_credential
-                        && path.exists()
-                    {
-                        std::fs::remove_file(path)?;
-                        tracing::info!(path = %path.display(), "removed account credential");
-                    }
-                    if let Some(path) = &config.acme.account_key_path
-                        && path.exists()
-                    {
-                        std::fs::remove_file(path)?;
-                        tracing::info!(path = %path.display(), "removed account key file");
-                    }
+    Ok(())
+}
 
-                    println!("Account {id} deactivated");
-                }
+/// Runs a command of `account`, at the CA that `builder` connects to.
+///
+/// With `dry_run`, one that changes something logs what it would do, and asks
+/// the CA nothing.
+async fn account(
+    builder: acme::Builder<'_>,
+    config: &config::AcmeConfig,
+    action: AccountAction,
+    dry_run: bool,
+) -> anyhow::Result<()> {
+    match action {
+        AccountAction::Create if dry_run => {
+            tracing::info!(directory = %config.directory_url, contact = ?config.contact, "dry-run: would register an ACME account");
+            let path = acme::account_path(config);
+            if path.exists() {
+                tracing::info!(path = %path.display(), "dry-run: would replace the account file");
+            } else {
+                tracing::info!(path = %path.display(), "dry-run: would write the account file");
             }
+        }
+        AccountAction::Deactivate if dry_run => {
+            let id = acme::account_id(config).await?;
+            tracing::info!(%id, "dry-run: would deactivate the ACME account");
+            let files = [&config.account_key_credential, &config.account_key_path];
+            for path in files.into_iter().flatten().filter(|path| path.exists()) {
+                tracing::info!(path = %path.display(), "dry-run: would remove the account file");
+            }
+        }
+        AccountAction::Create => {
+            let client = AcmeClient::create(config, builder).await?;
+            println!("Account ID: {}", client.account().id());
+        }
+        AccountAction::Show => {
+            let client = AcmeClient::load(config, builder).await?;
+            println!("Account ID: {}", client.account().id());
+        }
+        AccountAction::Deactivate => {
+            let client = AcmeClient::load(config, builder).await?;
+            let id = client.account().id().to_string();
+            client.deactivate().await?;
+
+            // Remove local credentials so show/renew don't use the stale account
+            if let Some(path) = &config.account_key_credential
+                && path.exists()
+            {
+                std::fs::remove_file(path)?;
+                tracing::info!(path = %path.display(), "removed account credential");
+            }
+            if let Some(path) = &config.account_key_path
+                && path.exists()
+            {
+                std::fs::remove_file(path)?;
+                tracing::info!(path = %path.display(), "removed account key file");
+            }
+
+            println!("Account {id} deactivated");
         }
     }
 
@@ -306,12 +340,56 @@ async fn dane_check(config: &config::Config, name_filter: Option<&str>) -> anyho
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
+    use crate::test_ca::TestCa;
 
     #[test]
     fn version_falls_back_to_the_package_version() {
         if option_env!("CERTFORGE_VERSION").is_none_or(str::is_empty) {
             assert_eq!(VERSION, env!("CARGO_PKG_VERSION"));
         }
+    }
+
+    #[tokio::test]
+    async fn changes_no_account_in_a_dry_run() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("account.key");
+        let config: config::AcmeConfig = toml::from_str(&format!(
+            "directory_url = \"{}\"\naccount_key_path = {path:?}\n\
+             contact = [\"mailto:admin@example.com\"]\n",
+            TestCa::directory_url()
+        ))
+        .unwrap();
+        let ca = TestCa::default();
+        let builder = || ca.builder();
+        let run = |action, dry_run| account(&builder, &config, action, dry_run);
+        let order = async || {
+            let client = AcmeClient::load(&config, &builder).await.unwrap();
+            let names = ["mail.example.com".to_owned()];
+            client.create_order(&names, None).await.map(|_| ())
+        };
+
+        run(AccountAction::Create, true).await.unwrap();
+        assert!(!path.exists(), "a dry run wrote an account");
+        let error = run(AccountAction::Deactivate, true).await.unwrap_err();
+        let real = run(AccountAction::Deactivate, false).await.unwrap_err();
+        assert_eq!(error.to_string(), real.to_string(), "without an account");
+        assert_eq!(ca.requests(), 0, "a dry run asked the CA");
+
+        run(AccountAction::Create, false).await.unwrap();
+        let (written, requests) = (fs::read(&path).unwrap(), ca.requests());
+        run(AccountAction::Create, true).await.unwrap();
+        run(AccountAction::Deactivate, true).await.unwrap();
+        assert_eq!(ca.requests(), requests, "a dry run asked the CA");
+        assert_eq!(fs::read(&path).unwrap(), written);
+        run(AccountAction::Show, true).await.unwrap();
+        order().await.expect("the account is still usable");
+
+        run(AccountAction::Deactivate, false).await.unwrap();
+        assert!(!path.exists(), "the file of a deactivated account stays");
+        fs::write(&path, written).unwrap();
+        order().await.expect_err("the account is deactivated");
     }
 }

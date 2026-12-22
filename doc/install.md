@@ -195,7 +195,11 @@ The file holds the key of the account and the URL of the directory that it
 was registered at, so an account stays at its CA: changing `directory_url`
 doesn't move it. That is why the staging environment has an account file
 of its own here, and the production one will have another.
-`sudo certforge account show` prints the URL of the account.
+`sudo certforge account show` prints the URL of the account. `account create`
+replaces the account of a file that is there, and `account deactivate` can't
+be undone: with `--dry-run` before the command, as in `sudo certforge
+--dry-run account deactivate`, they say what they would do and do none of it
+([A dry run](configuration.md#a-dry-run)).
 
 ## The first certificate
 

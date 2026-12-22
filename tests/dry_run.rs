@@ -1,7 +1,11 @@
 //! What a dry run of the binary says and does, without a CA to ask.
 
 use std::fs;
+use std::path::Path;
 use std::process::{Command, Output};
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
 const CONFIG: &str = r#"
 [acme]
@@ -27,21 +31,35 @@ cert_path = "DIR/mail.pem"
   command = ["touch", "DIR/hooked"]
 "#;
 
+/// Runs certforge with the configuration `text`, whose `DIR` is `directory`,
+/// where it goes to `config.toml`.
+fn certforge(directory: &Path, text: &str, arguments: &[&str]) -> Output {
+    let config = directory.join("config.toml");
+    fs::write(&config, text.replace("DIR", directory.to_str().unwrap())).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_certforge"))
+        .args(["--config".as_ref(), config.as_os_str()])
+        .args(["--state-dir".as_ref(), directory.join("state").as_os_str()])
+        .args(arguments)
+        .env_remove("RUST_LOG")
+        .output()
+        .unwrap()
+}
+
+/// The names of the files in `directory`.
+fn files(directory: &Path) -> Vec<String> {
+    let files = fs::read_dir(directory).unwrap();
+    let mut files: Vec<_> = files
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    files
+}
+
 #[test]
 fn says_what_it_would_do_and_does_nothing() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
-    let config = path.join("config.toml");
-    let run = |text: String, arguments: &[&str]| -> Output {
-        fs::write(&config, text.replace("DIR", path.to_str().unwrap())).unwrap();
-        Command::new(env!("CARGO_BIN_EXE_certforge"))
-            .args(["--config".as_ref(), config.as_os_str()])
-            .args(["--state-dir".as_ref(), path.join("state").as_os_str()])
-            .args(arguments)
-            .env_remove("RUST_LOG")
-            .output()
-            .unwrap()
-    };
+    let run = |text: String, arguments: &[&str]| certforge(path, &text, arguments);
 
     let due = run(format!("{CONFIG}{CERTIFICATE}"), &["--dry-run", "renew"]);
     let log = String::from_utf8(due.stdout).unwrap();
@@ -62,7 +80,53 @@ fn says_what_it_would_do_and_does_nothing() {
     assert_eq!(nothing.status.code(), Some(0), "{log}");
     assert!(log.contains("no certificate is due"), "{log}");
 
-    let files = fs::read_dir(path).unwrap();
-    let files: Vec<_> = files.map(|entry| entry.unwrap().file_name()).collect();
-    assert_eq!(files, ["config.toml"]);
+    assert_eq!(files(path), ["config.toml"]);
+}
+
+#[test]
+fn leaves_the_account_alone() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let file = path.join("account.key");
+    let assert_says = |arguments: &[&str], lines: &[&str]| {
+        let output = certforge(path, CONFIG, arguments);
+        let log = String::from_utf8(output.stdout).unwrap();
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{arguments:?}: {log}{error}");
+        for line in lines {
+            assert_eq!(log.matches(line).count(), 1, "{line:?} in:\n{log}");
+        }
+        let said = log.matches("dry-run: would").count();
+        assert_eq!(said, lines.len(), "{log}");
+    };
+
+    let create = ["--dry-run", "account", "create"];
+    let register = "dry-run: would register an ACME account \
+                    directory=https://127.0.0.1:1/dir \
+                    contact=[\"mailto:admin@example.com\"]";
+    assert_says(
+        &create,
+        &[register, "dry-run: would write the account file"],
+    );
+    let deactivate = ["--dry-run", "account", "deactivate"];
+    let output = certforge(path, CONFIG, &deactivate);
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{error}");
+    assert!(error.contains("not found at "), "{error}");
+    assert_eq!(files(path), ["config.toml"]);
+
+    let key = rcgen::KeyPair::generate().unwrap().serialize_der();
+    let account = format!(
+        r#"{{"id":"https://127.0.0.1:1/account/7","key_pkcs8":"{}","directory":"https://127.0.0.1:1/dir"}}"#,
+        URL_SAFE_NO_PAD.encode(key)
+    );
+    fs::write(&file, &account).unwrap();
+    assert_says(
+        &create,
+        &[register, "dry-run: would replace the account file"],
+    );
+    let id = "dry-run: would deactivate the ACME account id=https://127.0.0.1:1/account/7";
+    assert_says(&deactivate, &[id, "dry-run: would remove the account file"]);
+    assert_eq!(fs::read_to_string(&file).unwrap(), account);
+    assert_eq!(files(path), ["account.key", "config.toml"]);
 }
