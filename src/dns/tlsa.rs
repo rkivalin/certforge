@@ -213,6 +213,75 @@ EuvxWY6lK70uUEWrZqVLlHsA77NBjwNL/KFaAnH3ThCGs573QVMmjscahQ==
 -----END PUBLIC KEY-----
 ";
 
+    /// A certificate of an RSA key, and `openssl x509 -noout -pubkey` of it.
+    const RSA_CERTIFICATE: &str = "\
+-----BEGIN CERTIFICATE-----
+MIIDEzCCAfugAwIBAgIUE7Qi+Qd/h9MOnbUY4TOAWUck90owDQYJKoZIhvcNAQEL
+BQAwGzEZMBcGA1UEAwwQbWFpbC5leGFtcGxlLmNvbTAeFw0yNjEyMjIxMzAzNDJa
+Fw0zNjEyMTkxMzAzNDJaMBsxGTAXBgNVBAMMEG1haWwuZXhhbXBsZS5jb20wggEi
+MA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQCvjEGxifkiyyvjxa7eacmP3ICx
+HDQyicS4yLiI2G44EknIvPlp180jPeHDCIhJTEzqxJVnshoxpFnYTBSe+vlcUYhw
+eMlKP48atIJGNac3saNvLwHKz8OOgsomCleDJwZOc5Yw0Lpjd976xL3t7xs1Qnt8
+b8s8qQMTcBcADzMbauqLAUC59xv8ToFKXtb2dAV8ARv13hP7krYqj1+yaUbmHt8L
+9Q4gkwg2vYFuOhAZWKNguvMr7eAQ/tSTMLWAP49wyPTHWtvPWBL/EEDQGA+6F9sQ
+pAU2lSbkK+dqKxvlMkC9J0HhT/C3yBpxgcxgymF57oCpISLyFKUWHMf5jzQHAgMB
+AAGjTzBNMB0GA1UdDgQWBBSBhZT/8Ydo8x2Ud3gMDsUbuG6xozAPBgNVHRMBAf8E
+BTADAQH/MBsGA1UdEQQUMBKCEG1haWwuZXhhbXBsZS5jb20wDQYJKoZIhvcNAQEL
+BQADggEBAHh0XdXiBq5f9OGy3wm8IXc7NNQGM64vkcSA+AA8x0II2Etqc904PfJH
+cvipDR1oQk4IMnWUFmop2UKk0SBTXmWyGexKG0KjLitAPbDWRoc0kzMIDnb+e9Gw
+NjSuaUTfHoAQ9CFjBII6o4R1Mu+LiC7xHXGq3gNYYriaX2MAwTl2fQfaInvrmIBI
+udT5PGw1k4IXqjHr+PEE4V46WuA27KlN3tbrVBw6F44n1I6Hdf/rCGo070N6eDU2
+IUYuxzXxYakaLpbqlqLsZwyR4zGCgkhFJ884lnbcEVR4EuY+n5xgC75flEmMyqAt
+k5MQP6UDZS4wt3FcE+IHC1cj21vB+jU=
+-----END CERTIFICATE-----
+";
+    const RSA_PUBLIC_KEY: &str = "\
+-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAr4xBsYn5Issr48Wu3mnJ
+j9yAsRw0MonEuMi4iNhuOBJJyLz5adfNIz3hwwiISUxM6sSVZ7IaMaRZ2EwUnvr5
+XFGIcHjJSj+PGrSCRjWnN7Gjby8Bys/DjoLKJgpXgycGTnOWMNC6Y3fe+sS97e8b
+NUJ7fG/LPKkDE3AXAA8zG2rqiwFAufcb/E6BSl7W9nQFfAEb9d4T+5K2Ko9fsmlG
+5h7fC/UOIJMINr2BbjoQGVijYLrzK+3gEP7UkzC1gD+PcMj0x1rbz1gS/xBA0BgP
+uhfbEKQFNpUm5Cvnaisb5TJAvSdB4U/wt8gacYHMYMphee6AqSEi8hSlFhzH+Y80
+BwIDAQAB
+-----END PUBLIC KEY-----
+";
+
+    #[test]
+    fn computes_the_records_of_an_rsa_key_that_openssl_does() {
+        let cert = crate::certs::CertInfo::from_pem(RSA_CERTIFICATE).unwrap();
+        let record = |selector: DaneSelector, matching: DaneMatching| {
+            let (certificate, key) = (&cert.leaf_der, &cert.spki_der);
+            TlsaRecord::from_certificate(certificate, key, &DaneUsage::Ee, &selector, &matching)
+                .unwrap()
+                .to_rdata_string()
+        };
+        let der = |text: &str| hex::encode(pem::parse(text).unwrap().contents());
+
+        // The digests are those of `openssl dgst` on the DER of each.
+        assert_eq!(
+            record(DaneSelector::Full, DaneMatching::Full),
+            format!("3 0 0 {}", der(RSA_CERTIFICATE))
+        );
+        assert_eq!(
+            record(DaneSelector::Full, DaneMatching::Sha256),
+            "3 0 1 7826c8568a79be6fce66ae4a9c96bb7bfbf289f6aaceefdc504d751b835d2129"
+        );
+        assert_eq!(
+            record(DaneSelector::Spki, DaneMatching::Full),
+            format!("3 1 0 {}", der(RSA_PUBLIC_KEY))
+        );
+        assert_eq!(
+            record(DaneSelector::Spki, DaneMatching::Sha256),
+            "3 1 1 cad0f15d1771b4b5dfa55f4a3bde94b3490d954d927cf39cdc203dd654973f58"
+        );
+        assert_eq!(
+            record(DaneSelector::Spki, DaneMatching::Sha512),
+            "3 1 2 f6c5ca91f092612aed786ac0eb6f0d19c7a71f99040bb0e5e6da0f460c730078\
+             dcc325bdbd50e7a6ea79b534f7ff670dc14769c672c3c4d6c6510a18ecb9b0f8"
+        );
+    }
+
     #[test]
     fn computes_the_records_that_openssl_does() {
         let cert = crate::certs::CertInfo::from_pem(CERTIFICATE).unwrap();

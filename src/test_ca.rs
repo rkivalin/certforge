@@ -15,6 +15,7 @@ use hyper::body::Bytes;
 use hyper::{Request, Response, StatusCode};
 use instant_acme::{Account, AccountBuilder, BodyWrapper, BytesResponse, HttpClient};
 use rcgen::{CertificateParams, KeyPair, PublicKeyData, SignatureAlgorithm};
+use ring::signature::{self, UnparsedPublicKey, VerificationAlgorithm};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -310,11 +311,12 @@ impl Order {
 /// The certificate of 90 days for `names` and the key that `csr` has, as PEM.
 fn issue(names: &[String], csr: &[u8]) -> String {
     let (_, csr) = X509CertificationRequest::from_der(csr).unwrap();
-    let key = &csr
-        .certification_request_info
-        .subject_pki
-        .subject_public_key;
-    issue_for(names, &PublicKey(key.data.to_vec()), 90)
+    let info = &csr.certification_request_info;
+    let key = PublicKey(info.subject_pki.subject_public_key.data.to_vec());
+    UnparsedPublicKey::new(key.verification(), &key.0)
+        .verify(info.raw, &csr.signature_value.data)
+        .expect("the request isn't signed with its key");
+    issue_for(names, &key, 90)
 }
 
 /// The certificate for `names` and `key` that expires in `days`, as PEM.
@@ -329,8 +331,19 @@ pub fn issue_for(names: &[String], key: &impl PublicKeyData, days: u64) -> Strin
     certificate.unwrap().pem()
 }
 
-/// A point of P-256 or P-384, uncompressed.
+/// A point of P-256 or P-384, uncompressed, or an RSA key as PKCS#1 has it.
 struct PublicKey(Vec<u8>);
+
+impl PublicKey {
+    /// How to check a signature of the key by [`PublicKeyData::algorithm`].
+    fn verification(&self) -> &'static dyn VerificationAlgorithm {
+        match self.0.len() {
+            65 => &signature::ECDSA_P256_SHA256_ASN1,
+            97 => &signature::ECDSA_P384_SHA384_ASN1,
+            _ => &signature::RSA_PKCS1_2048_8192_SHA256,
+        }
+    }
+}
 
 impl PublicKeyData for PublicKey {
     fn der_bytes(&self) -> &[u8] {
@@ -340,7 +353,8 @@ impl PublicKeyData for PublicKey {
     fn algorithm(&self) -> &SignatureAlgorithm {
         match self.0.len() {
             65 => &rcgen::PKCS_ECDSA_P256_SHA256,
-            _ => &rcgen::PKCS_ECDSA_P384_SHA384,
+            97 => &rcgen::PKCS_ECDSA_P384_SHA384,
+            _ => &rcgen::PKCS_RSA_SHA256,
         }
     }
 }

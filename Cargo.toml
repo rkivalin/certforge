@@ -10,6 +10,13 @@ codegen-units = 1     # single codegen unit — better optimization at cost of c
 strip = true          # strip debug symbols and metadata
 panic = "abort"       # no unwinding machinery — smaller binary, simpler code
 
+# Without optimization, an RSA key of 4096 bits takes many seconds to generate
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+
+[profile.dev.package.crypto-primes]
+opt-level = 3
+
 [dependencies]
 # ACME
 instant-acme = { version = "0.8", default-features = false, features = ["hyper-rustls", "ring"] }
@@ -21,6 +28,9 @@ hickory-client = { version = "0.25", features = ["dnssec-ring"] }
 # Crypto / Certificates
 rcgen = "0.13"
 ring = "0.17"
+# Generates RSA keys, which ring can't; ring signs with them
+rsa = { version = "0.10", default-features = false, features = ["encoding"] }
+getrandom = { version = "0.4", features = ["sys_rng"] }
 x509-parser = "0.16"
 pem = "3"
 sha2 = "0.10"

@@ -1,5 +1,6 @@
 use ring::rand::SystemRandom;
-use ring::signature::{self, EcdsaKeyPair, KeyPair as _};
+use ring::signature::{self, EcdsaKeyPair, KeyPair as _, RsaKeyPair};
+use rsa::pkcs8::EncodePrivateKey as _;
 
 use crate::config::KeyType;
 use crate::credentials;
@@ -31,11 +32,8 @@ impl CertKeyPair {
                     .as_ref()
                     .to_vec()
             }
-            KeyType::Rsa2048 | KeyType::Rsa4096 => {
-                return Err(Error::Key(
-                    "RSA key generation not yet supported; use ecdsa-p256 or ecdsa-p384".into(),
-                ));
-            }
+            KeyType::Rsa2048 => generate_rsa(2048)?,
+            KeyType::Rsa4096 => generate_rsa(4096)?,
         };
 
         Ok(Self {
@@ -57,7 +55,7 @@ impl CertKeyPair {
         const WHAT: &str = "private key";
         let pem_or_der = credentials::load_secret(WHAT, credential, path).await?;
         Self::from_pem_or_der(&pem_or_der, key_type).or_else(|e| {
-            [KeyType::EcdsaP256, KeyType::EcdsaP384]
+            KeyType::ALL
                 .iter()
                 .find_map(|other| Self::from_pem_or_der(&pem_or_der, other).ok())
                 .ok_or_else(|| {
@@ -94,8 +92,11 @@ impl CertKeyPair {
                 )
                 .map_err(|e| Error::Key(format!("invalid ECDSA P-384 key: {e}")))?;
             }
-            KeyType::Rsa2048 | KeyType::Rsa4096 => {
-                return Err(Error::Key("RSA keys not yet supported".into()));
+            KeyType::Rsa2048 => {
+                parse_rsa(&der, 2048)?;
+            }
+            KeyType::Rsa4096 => {
+                parse_rsa(&der, 4096)?;
             }
         }
 
@@ -122,7 +123,7 @@ impl CertKeyPair {
                 .map_err(|e| Error::Key(format!("failed to parse key for SPKI: {e}")))?;
                 // ring's public_key() returns the raw public key bytes.
                 // We need to wrap it in SPKI ASN.1 structure.
-                Ok(wrap_ec_spki(kp.public_key().as_ref(), EC_P256_OID))
+                Ok(wrap_spki(EC_P256_ALGORITHM, kp.public_key().as_ref()))
             }
             KeyType::EcdsaP384 => {
                 let kp = EcdsaKeyPair::from_pkcs8(
@@ -131,37 +132,70 @@ impl CertKeyPair {
                     &SystemRandom::new(),
                 )
                 .map_err(|e| Error::Key(format!("failed to parse key for SPKI: {e}")))?;
-                Ok(wrap_ec_spki(kp.public_key().as_ref(), EC_P384_OID))
+                Ok(wrap_spki(EC_P384_ALGORITHM, kp.public_key().as_ref()))
             }
             KeyType::Rsa2048 | KeyType::Rsa4096 => {
-                Err(Error::Key("RSA SPKI extraction not yet supported".into()))
+                let kp = RsaKeyPair::from_pkcs8(&self.pkcs8_der)
+                    .map_err(|e| Error::Key(format!("failed to parse key for SPKI: {e}")))?;
+                Ok(wrap_spki(RSA_ALGORITHM, kp.public_key().as_ref()))
             }
         }
     }
 }
 
-// OID for id-ecPublicKey (1.2.840.10045.2.1)
-const EC_PUBLIC_KEY_OID: &[u8] = &[0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+/// Generates an RSA key whose modulus has `bits` bits, as PKCS#8 v1 DER.
+fn generate_rsa(bits: usize) -> Result<Vec<u8>> {
+    let error = |e: String| Error::Key(format!("failed to generate RSA {bits} key: {e}"));
+    let key = rsa::PrivateKey::new(&mut getrandom::SysRng, bits)
+        .map_err(|e| error(e.to_string()))?
+        .to_pkcs8_der()
+        .map_err(|e| error(e.to_string()))?;
+    Ok(key.as_bytes().to_vec())
+}
 
-// OID for secp256r1 (1.2.840.10045.3.1.7)
-const EC_P256_OID: &[u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+/// Parses an RSA key from PKCS#8 DER. One whose modulus doesn't have `bits`
+/// bits is an error.
+fn parse_rsa(der: &[u8], bits: usize) -> Result<RsaKeyPair> {
+    let error = |e: String| Error::Key(format!("invalid RSA {bits} key: {e}"));
+    let key = RsaKeyPair::from_pkcs8(der).map_err(|e| error(e.to_string()))?;
+    let has = key.public().modulus_len() * 8;
+    if has != bits {
+        return Err(error(format!("it has {has} bits")));
+    }
+    Ok(key)
+}
 
-// OID for secp384r1 (1.3.132.0.34)
-const EC_P384_OID: &[u8] = &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22];
+/// The AlgorithmIdentifier of a key on secp256r1, without its header:
+/// id-ecPublicKey (1.2.840.10045.2.1) and secp256r1 (1.2.840.10045.3.1.7).
+const EC_P256_ALGORITHM: &[u8] = &[
+    0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, // id-ecPublicKey
+    0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, // secp256r1
+];
 
-/// Wrap an EC public key in a SubjectPublicKeyInfo ASN.1 structure.
+/// The AlgorithmIdentifier of a key on secp384r1, without its header:
+/// id-ecPublicKey (1.2.840.10045.2.1) and secp384r1 (1.3.132.0.34).
+const EC_P384_ALGORITHM: &[u8] = &[
+    0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, // id-ecPublicKey
+    0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22, // secp384r1
+];
+
+/// The AlgorithmIdentifier of an RSA key, without its header: rsaEncryption
+/// (1.2.840.113549.1.1.1) and NULL.
+const RSA_ALGORITHM: &[u8] = &[
+    0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, // rsaEncryption
+    0x05, 0x00, // NULL
+];
+
+/// Wrap a public key in a SubjectPublicKeyInfo ASN.1 structure.
 ///
 /// SPKI = SEQUENCE {
-///   algorithm AlgorithmIdentifier = SEQUENCE { id-ecPublicKey, namedCurve },
+///   algorithm AlgorithmIdentifier = SEQUENCE { algorithm },
 ///   subjectPublicKey BIT STRING
 /// }
-fn wrap_ec_spki(public_key_bytes: &[u8], curve_oid: &[u8]) -> Vec<u8> {
-    // AlgorithmIdentifier = SEQUENCE { ecPublicKey OID, curve OID }
-    let alg_id_content_len = EC_PUBLIC_KEY_OID.len() + curve_oid.len();
+fn wrap_spki(algorithm: &[u8], public_key_bytes: &[u8]) -> Vec<u8> {
     let mut alg_id = vec![0x30]; // SEQUENCE
-    encode_asn1_length(alg_id_content_len, &mut alg_id);
-    alg_id.extend_from_slice(EC_PUBLIC_KEY_OID);
-    alg_id.extend_from_slice(curve_oid);
+    encode_asn1_length(algorithm.len(), &mut alg_id);
+    alg_id.extend_from_slice(algorithm);
 
     // BIT STRING wrapping the public key
     // BIT STRING = 0x03 | length | 0x00 (no unused bits) | public_key_bytes
@@ -197,6 +231,7 @@ fn encode_asn1_length(len: usize, buf: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::certs::CertInfo;
 
     #[test]
     fn generate_ecdsa_p256() {
@@ -225,5 +260,51 @@ mod tests {
         let pem_str = kp.to_pem();
         let kp2 = CertKeyPair::from_pem_or_der(pem_str.as_bytes(), &KeyType::EcdsaP256).unwrap();
         assert_eq!(kp.pkcs8_der, kp2.pkcs8_der);
+    }
+
+    #[test]
+    fn wraps_the_public_key_as_a_certificate_has_it() {
+        for (key_type, algorithm) in [
+            (KeyType::EcdsaP256, &rcgen::PKCS_ECDSA_P256_SHA256),
+            (KeyType::EcdsaP384, &rcgen::PKCS_ECDSA_P384_SHA384),
+            (KeyType::Rsa2048, &rcgen::PKCS_RSA_SHA256),
+        ] {
+            let key = CertKeyPair::generate(&key_type).unwrap();
+            let der = rustls_pki_types::PrivatePkcs8KeyDer::from(key.pkcs8_der.as_slice());
+            let pair = rcgen::KeyPair::from_pkcs8_der_and_sign_algo(&der, algorithm).unwrap();
+            let certificate = rcgen::CertificateParams::default().self_signed(&pair);
+            let certificate = CertInfo::from_pem(&certificate.unwrap().pem()).unwrap();
+            assert_eq!(key.spki_der().unwrap(), certificate.spki_der, "{key_type}");
+        }
+    }
+
+    #[tokio::test]
+    async fn loads_a_key_of_another_type_as_what_it_is() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mail.key");
+        for (has, wants) in [
+            (KeyType::Rsa2048, KeyType::Rsa2048),
+            (KeyType::Rsa2048, KeyType::Rsa4096),
+            (KeyType::Rsa2048, KeyType::EcdsaP256),
+            (KeyType::EcdsaP384, KeyType::Rsa2048),
+        ] {
+            let key = CertKeyPair::generate(&has).unwrap();
+            for contents in [key.to_pem().into_bytes(), key.pkcs8_der.clone()] {
+                std::fs::write(&path, contents).unwrap();
+                let loaded = CertKeyPair::load(None, Some(&path), &wants).await.unwrap();
+                assert_eq!(loaded.key_type, has, "loaded for {wants}");
+                assert_eq!(loaded.pkcs8_der, key.pkcs8_der);
+            }
+        }
+    }
+
+    #[test]
+    fn refuses_an_rsa_key_of_another_size() {
+        let key = CertKeyPair::generate(&KeyType::Rsa2048).unwrap();
+        let error = CertKeyPair::from_pem_or_der(&key.pkcs8_der, &KeyType::Rsa4096).err();
+        assert_eq!(
+            error.expect("a key of 2048 bits is taken").to_string(),
+            "key error: invalid RSA 4096 key: it has 2048 bits"
+        );
     }
 }

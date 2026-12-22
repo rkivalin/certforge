@@ -39,9 +39,7 @@ way for someone who doesn't control the host or its configuration to:
 
 What needs root or a change to the configuration already isn't one: a
 `command` hook runs any program as root by design. A failed renewal is a
-bug, unless someone else can cause it on purpose. The defects that
-[Known problems](doc/troubleshooting.md#known-problems) lists are known,
-but a way to exploit one is worth a report.
+bug, unless someone else can cause it on purpose.
 
 ## Supported versions
 

@@ -92,3 +92,41 @@ pub async fn add_tlsa(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::KeyType;
+    use crate::test_ca::issue_for;
+
+    #[test]
+    fn computes_the_same_records_from_a_key_as_from_its_certificate() {
+        for (key_type, algorithm) in [
+            (KeyType::EcdsaP256, &rcgen::PKCS_ECDSA_P256_SHA256),
+            (KeyType::Rsa2048, &rcgen::PKCS_RSA_SHA256),
+        ] {
+            let key = CertKeyPair::generate(&key_type).unwrap();
+            let der = rustls_pki_types::PrivatePkcs8KeyDer::from(key.pkcs8_der.as_slice());
+            let pair = rcgen::KeyPair::from_pkcs8_der_and_sign_algo(&der, algorithm).unwrap();
+            let certificate = issue_for(&["mail.example.com".to_owned()], &pair, 90);
+            let certificate = CertInfo::from_pem(&certificate).unwrap();
+            let block = |selector: &str, matching: &str| -> DaneConfig {
+                toml::from_str(&format!(
+                    "dns = \"main\"\nnames = [\"_25._tcp.mail.example.com\"]\n\
+                     selector = \"{selector}\"\nmatching = \"{matching}\"\n"
+                ))
+                .unwrap()
+            };
+            for matching in ["full", "sha256", "sha512"] {
+                let block = block("spki", matching);
+                assert_eq!(
+                    compute_tlsa_from_key(&key, &block).unwrap(),
+                    compute_tlsa_records(&certificate, &block).unwrap(),
+                    "{key_type}, {matching}"
+                );
+            }
+            compute_tlsa_from_key(&key, &block("full", "sha256"))
+                .expect_err("no certificate, no record of it");
+        }
+    }
+}

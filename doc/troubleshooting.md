@@ -81,7 +81,6 @@ These are logged as the `error` of `certificate renewal failed`.
 | `ACME error: API error: … (urn:ietf:params:acme:error:rateLimited)` | A [rate limit](#rate-limits) of the CA. Other kinds of error after `API error:` are the CA's refusals, which its words explain. |
 | `ACME error: HTTP request failure: …` | The CA can't be reached at [`directory_url`](configuration.md#acmedirectory_url). |
 | `solver error: HTTP-01 failed to bind any address: …`, `… TLS-ALPN-01 failed to bind any address: …` | The solver can listen on none of its [`listen`](configuration.md#solvernamelisten) addresses, for the reason after each. `Address already in use` is another program on the port, such as a web server: use a [`webroot`](challenges.md#a-web-servers-directory), or have a proxy pass the challenges on to another port ([A server of its own](challenges.md#a-server-of-its-own)). The CA wasn't asked to check a challenge. |
-| `key error: RSA key generation not yet supported; use ecdsa-p256 or ecdsa-p384` | An RSA [`key_type`](configuration.md#certificatekey_type) ([Known problems](#known-problems)). |
 | `… to support truncated HMACs with TSIG` | The DNS server refused the TSIG signature: the name, the secret or the algorithm of the key differs from the server's, which BIND logs as `tsig verify failure`. The message speaks of truncated HMACs whatever the cause. |
 | `… update REFUSED by server (check TSIG key name, secret, and update-policy/allow-update in zone config)` | The server took the key, but its policy doesn't let the key change that name and type ([Dynamic updates and their keys](challenges.md#dynamic-updates-and-their-keys)). |
 | `… server is not authoritative for this zone (NOTAUTH)` | The server isn't the primary of the zone that certforge sent the update to: check [`server`](configuration.md#dnsnameserver) and [`zone`](configuration.md#dnsnamezone). |
@@ -123,7 +122,7 @@ cause:
 | --------- | ------------- |
 | `systemd-creds decrypt failed: …` | The credential can't be decrypted: it was encrypted on another host, or under another file name, or the TPM2 chip that it needs doesn't answer ([Encrypted credentials](production.md#encrypted-credentials)). |
 | `ACME error: …` | The directory of the CA that the account belongs to can't be fetched: the network, or the CA. The file is fine, and the next run tries again. |
-| `key error: invalid ECDSA P-256 key: …` | The file isn't a private key in PKCS #8 of a type that certforge can use. |
+| `key error: invalid ECDSA P-256 key: …`, `… invalid RSA 2048 key: …` and the like | The file isn't a private key in PKCS #8 of a [type](configuration.md#certificatekey_type) that certforge can use: an RSA key of another size, such as 3072 bits, isn't either. The message names the type that the configuration asks for. |
 | `Permission denied (os error 13)`, `Is a directory (os error 21)` and the like | The system can't read the file. |
 | Anything else, such as `EOF while parsing …` | The file isn't an account that certforge wrote: it is empty, cut short or another file. |
 
@@ -218,12 +217,3 @@ trusts. Its directory is
 - Hooks run after a staging certificate too, and the TLSA records of DANE
   are published for it. With the default `3 1 1` records, those stay valid
   for the production certificate, which has the same key.
-
-## Known problems
-
-These are defects of the current version. Each entry goes once a release
-fixes it.
-
-- **RSA keys.** `config-check` takes `key_type = "rsa-2048"` and
-  `"rsa-4096"`, but the renewal fails with `RSA key generation not yet
-  supported`. Use `ecdsa-p256` or `ecdsa-p384`.

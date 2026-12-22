@@ -320,13 +320,12 @@ pub struct CertificateConfig {
     #[cfg_attr(test, schemars(length(min = 1)))]
     pub domains: Vec<String>,
 
-    /// The type of the key, ECDSA with one of two curves. When the type
-    /// changes, the next renewal makes a new key of the new type.
+    /// The type of the key: ECDSA with one of two curves, or RSA of one of two
+    /// sizes. When the type changes, the next renewal makes a new key of the
+    /// new type.
     ///
-    /// `config-check` also takes `"rsa-2048"` and `"rsa-4096"`, but certforge
-    /// can neither make nor use an RSA key: the renewal of a certificate with
-    /// one of them fails with `RSA key generation not yet supported`, and no
-    /// certificate is issued.
+    /// Most deployments want ECDSA, whose keys and signatures are smaller and
+    /// cost a server less. RSA is for clients that take nothing else.
     #[serde(default = "default_key_type")]
     pub key_type: KeyType,
 
@@ -453,14 +452,22 @@ pub enum KeyType {
     EcdsaP256,
     /// ECDSA with the curve P-384.
     EcdsaP384,
-    /// RSA of 2048 bits, which certforge can neither make nor use.
+    /// RSA of 2048 bits.
     #[serde(rename = "rsa-2048")]
-    #[cfg_attr(test, schemars(skip))]
     Rsa2048,
-    /// RSA of 4096 bits, which certforge can neither make nor use.
+    /// RSA of 4096 bits.
     #[serde(rename = "rsa-4096")]
-    #[cfg_attr(test, schemars(skip))]
     Rsa4096,
+}
+
+impl KeyType {
+    /// Every type.
+    pub const ALL: [Self; 4] = [
+        Self::EcdsaP256,
+        Self::EcdsaP384,
+        Self::Rsa2048,
+        Self::Rsa4096,
+    ];
 }
 
 impl std::fmt::Display for KeyType {

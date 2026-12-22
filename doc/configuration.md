@@ -281,10 +281,20 @@ those of the certificate in more than that, the next run renews it.
 
 ### `certificate.key_type`
 
-The type of the key: `"ecdsa-p256"` or `"ecdsa-p384"`. Default:
-`"ecdsa-p256"`. When the type changes, the next renewal makes a new key of
-the new type. The RSA types that `config-check` takes don't work yet
-([Known problems](troubleshooting.md#known-problems)).
+The type of the key: `"ecdsa-p256"`, `"ecdsa-p384"`, `"rsa-2048"` or
+`"rsa-4096"`. Default: `"ecdsa-p256"`.
+
+Most deployments want ECDSA, whose keys and signatures are smaller and cost
+a server less. RSA is for clients that take nothing else. A key of
+`rsa-4096` can take a few seconds to make, and costs a server more with each
+connection than one of `rsa-2048`.
+
+When the type changes, the next renewal makes a new key of the new type. A
+new key changes the TLSA records of [DANE](dane.md): with
+[`rotate_key`](#certificaterotate_key) on and
+[`pre_publish`](#certificatedanepre_publish) in the block, the record of the
+new key is published ahead of it, as at any [key
+rotation](dane.md#key-rotation).
 
 ### `certificate.key_credential`
 

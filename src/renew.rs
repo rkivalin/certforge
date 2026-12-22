@@ -301,7 +301,9 @@ async fn prepare_renewal<'a>(
     let rcgen_alg = match cert_config.key_type {
         crate::config::KeyType::EcdsaP256 => &rcgen::PKCS_ECDSA_P256_SHA256,
         crate::config::KeyType::EcdsaP384 => &rcgen::PKCS_ECDSA_P384_SHA384,
-        _ => return Err(Error::Key("unsupported key type for CSR generation".into())),
+        crate::config::KeyType::Rsa2048 | crate::config::KeyType::Rsa4096 => {
+            &rcgen::PKCS_RSA_SHA256
+        }
     };
     let rcgen_kp = rcgen::KeyPair::from_pkcs8_der_and_sign_algo(&pkcs8_der, rcgen_alg)
         .map_err(|e| Error::Key(format!("failed to load key for CSR: {e}")))?;
@@ -831,9 +833,15 @@ pre_publish = true
 
     #[tokio::test]
     async fn keeps_the_pending_key_when_the_pre_publication_fails() {
-        let dir = TestDir::new("unpublished");
+        for key_type in ["ecdsa-p256", "rsa-2048"] {
+            assert_keeps_the_pending_key(key_type).await;
+        }
+    }
+
+    async fn assert_keeps_the_pending_key(key_type: &str) {
+        let dir = TestDir::new(&format!("unpublished-{key_type}"));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let config = dir.config("ecdsa-p256", listener.local_addr().unwrap().port());
+        let config = dir.config(key_type, listener.local_addr().unwrap().port());
 
         let mut keys = Vec::new();
         for _ in 0..2 {
@@ -890,16 +898,14 @@ pre_publish = true
                 .await
                 .is_err()
         );
-        dir.set_published();
-
-        assert!(
-            dir.determine_key(&dir.config("ecdsa-p384", 0))
-                .await
-                .is_err()
-        );
-        CertKeyPair::from_pem_or_der(&dir.pending_key(), &KeyType::EcdsaP384).unwrap();
-        let state = State::load(&dir.0).unwrap();
-        assert_eq!(state.pending_rotations["mail"].published_at, None);
+        for key_type in [KeyType::EcdsaP384, KeyType::Rsa2048, KeyType::EcdsaP256] {
+            dir.set_published();
+            let config = dir.config(&key_type.to_string(), 0);
+            assert!(dir.determine_key(&config).await.is_err());
+            CertKeyPair::from_pem_or_der(&dir.pending_key(), &key_type).unwrap();
+            let state = State::load(&dir.0).unwrap();
+            assert_eq!(state.pending_rotations["mail"].published_at, None);
+        }
     }
 
     #[test]
@@ -995,8 +1001,8 @@ pre_publish = true
 
     fn spki_of_key(path: &Path) -> Vec<u8> {
         let key = fs::read(path).unwrap();
-        let key = CertKeyPair::from_pem_or_der(&key, &KeyType::EcdsaP256)
-            .or_else(|_| CertKeyPair::from_pem_or_der(&key, &KeyType::EcdsaP384));
+        let mut types = KeyType::ALL.iter();
+        let key = types.find_map(|each| CertKeyPair::from_pem_or_der(&key, each).ok());
         key.unwrap().spki_der().unwrap()
     }
 
@@ -1020,18 +1026,24 @@ pre_publish = true
             directory.path().join("mail.pem"),
         );
         let ca = TestCa::default();
-        issue(&ca, &config(directory.path(), MAIL), directory.path()).await;
-        let first = fs::read(&key).unwrap();
-        assert_eq!(spki_of_key(&key), spki_of_cert(&cert));
+        let mut last = Vec::new();
+        for (done, key_type) in ["ecdsa-p256", "rsa-2048", "ecdsa-p384"].iter().enumerate() {
+            let table = format!("{MAIL}key_type = \"{key_type}\"\n");
+            let config = config(directory.path(), &table);
+            issue(&ca, &config, directory.path()).await;
+            let new = fs::read(&key).unwrap();
+            assert_ne!(new, last, "the key is still the one before {key_type}");
+            CertKeyPair::from_pem_or_der(&new, &config.certificates[0].key_type).unwrap();
+            assert_eq!(spki_of_key(&key), spki_of_cert(&cert), "{key_type}");
+            let mode = fs::metadata(&key).unwrap().permissions().mode();
+            assert_eq!(mode & 0o7777, KEY_MODE, "{key_type}");
 
-        issue(&ca, &config(directory.path(), MAIL), directory.path()).await;
-        assert_eq!(fs::read(&key).unwrap(), first);
-        assert_eq!(ca.orders().len(), 2);
-
-        let changed = format!("{MAIL}key_type = \"ecdsa-p384\"\n");
-        issue(&ca, &config(directory.path(), &changed), directory.path()).await;
-        assert_ne!(fs::read(&key).unwrap(), first);
-        assert_eq!(spki_of_key(&key), spki_of_cert(&cert));
+            issue(&ca, &config, directory.path()).await;
+            assert_eq!(fs::read(&key).unwrap(), new, "{key_type}");
+            assert_eq!(spki_of_key(&key), spki_of_cert(&cert), "{key_type}");
+            assert_eq!(ca.orders().len(), 2 * (done + 1));
+            last = new;
+        }
     }
 
     /// The configuration of the certificate `name`, for `name.example.com`,

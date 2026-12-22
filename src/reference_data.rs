@@ -228,14 +228,8 @@ mod tests {
         let key_type = "/properties/certificate/items/properties/key_type/oneOf";
         let choices = schema.pointer(key_type).and_then(Value::as_array).unwrap();
         let taken: Vec<&Value> = choices.iter().map(|choice| &choice["const"]).collect();
-        let all = [
-            KeyType::EcdsaP256,
-            KeyType::EcdsaP384,
-            KeyType::Rsa2048,
-            KeyType::Rsa4096,
-        ];
-        for each in &all {
-            // A type that this match leaves out doesn't build: add it to `all` too.
+        for each in &KeyType::ALL {
+            // A type that this match leaves out doesn't build: add it to `ALL` too.
             match each {
                 KeyType::EcdsaP256 | KeyType::EcdsaP384 | KeyType::Rsa2048 | KeyType::Rsa4096 => {}
             }
@@ -578,10 +572,6 @@ mod tests {
             ),
             (
                 "[certificate]\nkey_type = \"rsa2048\"\n",
-                "certificate[0].key_type",
-            ),
-            (
-                "[certificate]\nkey_type = \"rsa-2048\"\n",
                 "certificate[0].key_type",
             ),
             ("[certificate]\nname = \"\"\n", "certificate[0].name"),

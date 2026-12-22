@@ -14,16 +14,17 @@ which is `certforge renew`, once a day, and it renews what is due and
 exits. One TOML file, `/etc/certforge/config.toml`, says what to do, and
 `/var/lib/certforge` holds the state between runs.
 
-It is a single Rust binary (tokio, instant-acme, hickory-dns, rcgen and
-ring, zbus). There is no design document: `doc/` is the documentation for
+It is a single Rust binary (tokio, instant-acme, hickory-dns, rcgen, ring
+and rsa, zbus). There is no design document: `doc/` is the documentation for
 operators, and a change that they see, such as a setting, a command, a
 file that a run writes or a message that the docs quote, changes it in the
 same commit. `doc/reference.json` is made from the code and changes with
-it, as [The reference](#the-reference) says. `doc/troubleshooting.md` ends
-with "Known problems", the defects of the current version, which the
-README and other pages point to where a setting has one
-(`grep -rn known-problems README.md doc/`). A commit that fixes a listed
-problem removes its entry, and the pointers to it, in the same commit.
+it, as [The reference](#the-reference) says. A defect that a release ships
+with goes into a section "Known problems" at the end of
+`doc/troubleshooting.md`, which the other pages point to where a setting has
+one (`grep -rn known-problems README.md doc/`). There is none now. A commit
+that fixes a listed problem removes its entry, and the pointers to it, in
+the same commit, and the section with its last entry.
 
 ## Layout
 
@@ -66,7 +67,9 @@ problem removes its entry, and the pointers to it, in the same commit.
 - `dns/update.rs` sends dynamic updates and queries over TCP,
   `dns/tsig.rs` signs them all, queries included, with the TSIG key of a
   DNS client, and `dns/tlsa.rs` computes and formats a TLSA record.
-- `keys.rs` generates and reads the keys of certificates, ECDSA only.
+- `keys.rs` generates and reads the keys of certificates, ECDSA and RSA.
+  The crate rsa generates an RSA key and does nothing else: ring, which
+  can't, reads it and signs with it.
   `credentials.rs` reads a secret from its file, or with
   `systemd-creds decrypt` from an encrypted credential, and writes one.
   `files.rs` writes every file that a run writes: under a temporary name,
@@ -187,11 +190,10 @@ reference pages of the docs on kivalin.dev. Three places make it:
   `key_mode` and `cert_mode`, which the code holds as numbers and the file
   as strings, and the description of the tag `type`. The enums of a
   setting with a default derive `Serialize` in the tests as well, which
-  schemars needs to write the default. `schemars(skip)` leaves out the key
-  types that the file takes and certforge can't use, `rsa-2048` and
-  `rsa-4096`, which the description of `key_type` names, and the DANE usages
-  that `config-check` refuses by name, `ta` and `pkix-ta`, which that of
-  `usage` names.
+  schemars needs to write the default. `schemars(skip)` leaves out the DANE
+  usages that `config-check` refuses by name, `ta` and `pkix-ta`, which the
+  description of `usage` names, and would leave out a key type that the file
+  takes and certforge can't use.
 
 `CERTFORGE_UPDATE_REFERENCE=1 cargo test reference` writes
 `doc/reference.json` again, and runs the other tests of `reference.rs` and
@@ -250,9 +252,8 @@ it. So, in the same commit:
 - a setting, its type, its default or its doc comment in `config.rs`
   changes its section of `doc/configuration.md`, `examples/config.toml` if
   it shows the setting, and `doc/reference.json`;
-- a key type that certforge comes to use loses its `schemars(skip)`, as
-  the test of the key types says when it fails, and changes the
-  description of `key_type`;
+- a key type that certforge comes to use goes into `KeyType::ALL`, and
+  changes the description of `key_type`;
 - an option, a command or the doc comment of one in `cli.rs` changes "The
   command line" in `doc/configuration.md`, and `doc/reference.json`;
 - a variable of the environment that certforge starts or stops reading,
