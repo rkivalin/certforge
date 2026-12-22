@@ -34,12 +34,13 @@ problem removes its entry, and the pointers to it, in the same commit.
   are in `renew.rs`. There is no library crate: the tests are unit tests
   in the modules, but for `tests/logging.rs`, `tests/exit_status.rs` and
   `tests/dry_run.rs`, which run the binary.
-- `logging.rs` writes the log, to the standard output, and the error that
-  ends a run, to the standard error. When `JOURNAL_STREAM` names the stream
-  by its device and inode, as systemd does for a service, each line starts
-  with the priority that the journal reads, `<3>` for an error, and has no
-  time, level or color. The log has colors on a terminal alone. What a
-  command prints as its result, with `println!`, isn't the log.
+- `logging.rs` writes the log and the error that ends a run, both to the
+  standard error. When `JOURNAL_STREAM` names that stream by its device and
+  inode, as systemd does for a service, each line starts with the priority
+  that the journal reads, `<3>` for an error, and has no time, level or
+  color. The log has colors on a terminal alone. The standard output has
+  what a command prints as its result, with `println!`, and nothing else, so
+  that a script can read it: a message about the run goes to the log.
 - `config.rs` reads the configuration and checks it, as every command
   does when it loads it: what refers to what, that each DNS-01 name and
   TLSA name falls in a zone of its DNS client, that no IP address has a

@@ -93,7 +93,8 @@ publishes nothing.
 `certforge dane-publish` publishes the records of the certificates as their
 files have them, for a record that failed, or one that was changed by
 other means. With `--dry-run`, it prints them as lines of a zone file
-instead, for a zone that certforge doesn't update:
+instead, for a zone that certforge doesn't update. The standard output has
+these lines and nothing else ([The log](configuration.md#the-log)):
 
 ```sh
 sudo certforge --dry-run dane-publish --name mail

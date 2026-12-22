@@ -1,6 +1,7 @@
-//! What certforge writes about a run: the log, on the standard output, and
-//! the error that ends a run, on the standard error. Each has the form of
-//! the systemd journal when its stream is the journal's.
+//! What certforge writes about a run, on the standard error: the log, and the
+//! error that ends a run. Both have the form of the systemd journal when that
+//! is the journal's stream. The standard output is for the results of the
+//! commands.
 
 use std::ffi::OsStr;
 use std::fmt::{self, Write as _};
@@ -19,18 +20,20 @@ use tracing_subscriber::registry::LookupSpan;
 /// `<device>:<inode>`.
 const JOURNAL_STREAM: &str = "JOURNAL_STREAM";
 
-/// Starts logging what `filter` lets through to the standard output: in the
+/// Starts logging what `filter` lets through to the standard error: in the
 /// form of [`JournalFormat`] when that is the journal's stream, and with
 /// colors when it is a terminal and `NO_COLOR` isn't set.
 pub fn init(filter: EnvFilter) {
-    let stdout = io::stdout();
-    let builder = tracing_subscriber::fmt().with_env_filter(filter);
-    if is_journal(std::env::var_os(JOURNAL_STREAM).as_deref(), &stdout) {
+    let stderr = io::stderr();
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(io::stderr);
+    if is_journal(std::env::var_os(JOURNAL_STREAM).as_deref(), &stderr) {
         builder
             .with_ansi(false)
             .event_format(JournalFormat::default())
             .init();
-    } else if stdout.is_terminal() {
+    } else if stderr.is_terminal() {
         builder.init();
     } else {
         builder.with_ansi(false).init();

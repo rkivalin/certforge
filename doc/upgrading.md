@@ -107,6 +107,13 @@ Newest first.
   script may have named a certificate that isn't there for a long time.
   Compare the names in scripts, timers and drop-ins with those that `sudo
   certforge status` prints, and correct or remove the others.
+- **The log goes to the standard error.** 0.x wrote it to the standard
+  output, among the results of the commands, which now has the results
+  alone. The journal of the service has both, as before. Where a script or a
+  crontab keeps or reads the log, take the standard error: write `certforge
+  renew 2>file` in place of `certforge renew >file`, or `>file 2>&1` for
+  both ([The log](configuration.md#the-log)). A drop-in that sets
+  `StandardOutput=` alone needs no change, as the standard error follows it.
 - **A key that certforge doesn't know is refused.** 0.x ignored a misspelled
   setting, or one in the wrong table, such as a `default_solver` below
   `[acme]` or a `propagation_delay` in an `http-01` solver. Now every

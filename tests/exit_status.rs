@@ -144,10 +144,7 @@ fn every_command_refuses_a_name_that_no_certificate_has() {
                 let (status, stdout, stderr) = run(config, &arguments);
                 assert_eq!(status, Some(1), "{arguments:?}: {stdout}{stderr}");
                 assert_eq!(stderr.trim_end(), error, "{arguments:?}");
-                assert!(
-                    !stdout.contains("Certificate:") && !stdout.contains("no certificate is due"),
-                    "{arguments:?} went on: {stdout}"
-                );
+                assert_eq!(stdout, "", "{arguments:?}");
             }
         }
     }

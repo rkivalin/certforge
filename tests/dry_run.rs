@@ -77,7 +77,7 @@ fn says_what_it_would_do_and_does_nothing() {
     let run = |text: String, arguments: &[&str]| certforge(path, &text, arguments);
 
     let due = run(format!("{CONFIG}{CERTIFICATE}"), &["--dry-run", "renew"]);
-    let log = String::from_utf8(due.stdout).unwrap();
+    let log = String::from_utf8(due.stderr).unwrap();
     assert_eq!(due.status.code(), Some(0), "{log}");
     for line in [
         "dry-run: would register an ACME account",
@@ -91,7 +91,7 @@ fn says_what_it_would_do_and_does_nothing() {
 
     // Without a certificate, a run that isn't dry does nothing either.
     let nothing = run(CONFIG.to_owned(), &["renew"]);
-    let log = String::from_utf8(nothing.stdout).unwrap();
+    let log = String::from_utf8(nothing.stderr).unwrap();
     assert_eq!(nothing.status.code(), Some(0), "{log}");
     assert!(log.contains("no certificate is due"), "{log}");
 
@@ -105,9 +105,8 @@ fn leaves_the_account_alone() {
     let file = path.join("account.key");
     let assert_says = |arguments: &[&str], lines: &[&str]| {
         let output = certforge(path, CONFIG, arguments);
-        let log = String::from_utf8(output.stdout).unwrap();
-        let error = String::from_utf8(output.stderr).unwrap();
-        assert_eq!(output.status.code(), Some(0), "{arguments:?}: {log}{error}");
+        let log = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{arguments:?}: {log}");
         for line in lines {
             assert_eq!(log.matches(line).count(), 1, "{line:?} in:\n{log}");
         }

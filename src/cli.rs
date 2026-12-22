@@ -20,8 +20,9 @@ pub struct Cli {
     /// Log more: `-v` adds the debug messages, `-vv` the trace messages, and
     /// `-vvv` those of the libraries too
     ///
-    /// `RUST_LOG` in the environment takes the place of these levels, as in
-    /// `RUST_LOG=certforge=debug`.
+    /// The log goes to the standard error, and what a command prints to the
+    /// standard output. `RUST_LOG` in the environment takes the place of these
+    /// levels, as in `RUST_LOG=certforge=debug`.
     #[arg(short, long, action = clap::ArgAction::Count)]
     pub verbose: u8,
 

@@ -1,7 +1,7 @@
 # Troubleshooting
 
-certforge logs to the journal of its service, and to the terminal when it
-runs from one:
+certforge logs to its standard error, which is the journal for its service,
+and the terminal when it runs from one:
 
 ```sh
 journalctl -u certforge

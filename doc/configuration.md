@@ -491,8 +491,8 @@ The options come before the command, as in `certforge --dry-run renew`.
   `renew`, `issue`, `account create` and `account deactivate` log it, as
   `dry-run: would issue certificate`, and `dane-publish` prints the records
   rather than publishing them ([A dry run](#a-dry-run)).
-- `--verbose`, `-v`: more detail in the log. `-v` adds the debug messages
-  of certforge, `-vv` its trace messages, and `-vvv` those of the
+- `--verbose`, `-v`: more detail in [the log](#the-log). `-v` adds the debug
+  messages of certforge, `-vv` its trace messages, and `-vvv` those of the
   libraries that it uses. `RUST_LOG` in the environment takes precedence,
   as in `RUST_LOG=certforge=debug` ([The environment](#the-environment)).
 - `--help` and `--version`.
@@ -535,6 +535,20 @@ a renewal fails](production.md#when-a-renewal-fails)), a configuration that
 it refuses, a `--name` that no certificate has, or an account that it needs
 and can neither load nor register.
 A command line that it doesn't understand is a 2.
+
+### The log
+
+A command prints its result to the standard output: the certificates of
+`status`, the records of `dane-check` and of a dry `dane-publish`, the lines
+of `config-check`, and the account of `account`. The log, with its warnings
+and what a run or a dry run says of itself, goes to the standard error, and
+so does the `Error: …` that a failed command ends with. So a script reads
+the result alone, and `2>` keeps the log of a run by hand in a file:
+
+```sh
+sudo certforge --dry-run dane-publish >records.zone
+sudo certforge --dry-run renew 2>renew.log
+```
 
 ### A dry run
 
@@ -586,8 +600,8 @@ libraries that it uses:
 - `NO_COLOR`: set to anything but an empty string, turns off the colors
   that the log has on a terminal.
 - `JOURNAL_STREAM`: set by systemd to the stream that takes the output of a
-  service to the journal. When certforge writes to that stream, its log has
-  the priorities of the journal and no time of its own
+  service to the journal. When the standard error of certforge is that
+  stream, its log has the priorities of the journal and no time of its own
   ([Troubleshooting](troubleshooting.md)). It isn't meant to be set by hand.
 - `SSL_CERT_FILE` and `SSL_CERT_DIR`: a file of certificates, in PEM, and
   directories of them, separated by colons, of the authorities that

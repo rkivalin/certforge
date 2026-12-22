@@ -46,7 +46,7 @@ fn environment() -> [Variable; 7] {
         Variable::new(
             "JOURNAL_STREAM",
             "Set by systemd to the stream that takes the output of a service to the journal. When \
-             certforge writes to that stream, its log has the priorities of the journal and no \
+             the standard error is that stream, the log has the priorities of the journal and no \
              time of its own",
         ),
         Variable::new(
