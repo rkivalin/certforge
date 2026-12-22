@@ -15,7 +15,7 @@
         "short": "v"
       },
       {
-        "help": "Have `renew` and `issue` say what they would renew, and `dane-publish` print the records",
+        "help": "Have `renew` and `issue` say what they would do, and `dane-publish` print the records",
         "long": "dry-run",
         "short": "n"
       },
@@ -141,7 +141,7 @@
             "type": "string"
           },
           "account_key_path": {
-            "description": "A file that holds the ACME account: its private key, the URL that the CA knows it by and the URL of the CA's directory, as JSON. certforge writes it, with the mode `0600`, when it registers the account: with `certforge account create`, or at a run that finds no file there. One of `account_key_credential` and `account_key_path` is required.",
+            "description": "A file that holds the ACME account: its private key, the URL that the CA knows it by and the URL of the CA's directory, as JSON. certforge writes it, with the mode `0600`, when it registers the account: with `certforge account create`, or at a run that has a certificate to order and finds no file there. One of `account_key_credential` and `account_key_path` is required.",
             "type": "string"
           },
           "contact": {

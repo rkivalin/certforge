@@ -80,8 +80,9 @@ pub struct AcmeConfig {
     /// A file that holds the ACME account: its private key, the URL that the
     /// CA knows it by and the URL of the CA's directory, as JSON. certforge
     /// writes it, with the mode `0600`, when it registers the account: with
-    /// `certforge account create`, or at a run that finds no file there. One
-    /// of `account_key_credential` and `account_key_path` is required.
+    /// `certforge account create`, or at a run that has a certificate to order
+    /// and finds no file there. One of `account_key_credential` and
+    /// `account_key_path` is required.
     pub account_key_path: Option<PathBuf>,
 
     /// How the CA may reach the holder of the account, as URLs:

@@ -13,13 +13,19 @@ starts. Each run:
 
 1. sets the mode, the owner and the group of the key and certificate files
    that exist ([Files and permissions](#files-and-permissions));
-2. loads the ACME account, or registers one if its file doesn't exist;
-3. renews each certificate that has no file yet, that expires within
+2. renews each certificate that has no file yet, that expires within
    [`renew_before_days`](configuration.md#certificaterenew_before_days), 30
    days by default, or whose names aren't those of its
    [`domains`](configuration.md#certificatedomains), one after the other,
-   each with its TLSA records and its inline hooks;
-4. runs the named hooks that the renewals triggered.
+   each with its TLSA records and its inline hooks, and loads the ACME
+   account for the first of them, or registers one if its file doesn't
+   exist;
+3. runs the named hooks that the renewals triggered.
+
+A run that finds nothing to renew asks the CA nothing, and logs `no
+certificate is due`. `sudo certforge --dry-run renew` says what the next run
+would do, and does none of it
+([A dry run](configuration.md#a-dry-run)).
 
 A certificate that wasn't renewed is tried again at the next run, the next
 day. With a certificate of 90 days and the default of 30, a certificate is
@@ -230,8 +236,8 @@ was renewed, other than its arguments.
 A hook that fails is logged, at `error`, and the other hooks run all the
 same, but the run ends with the status 1 ([When a renewal
 fails](#when-a-renewal-fails)). The next run doesn't try the hook again, as
-the certificate is renewed. `--dry-run` runs no hook, and logs what it would
-run.
+the certificate is renewed. [A dry run](configuration.md#a-dry-run) runs no
+hook, and logs what it would run.
 
 ## When a renewal fails
 
@@ -253,9 +259,10 @@ Error: 2 failed: the renewal of mail, the hook reload-nginx
 `certforge.service` then ends as failed, `systemctl status certforge` and
 `systemctl --failed` show it, and an `OnFailure=` of the service fires. It
 counts as failed until the next run that goes well. A run also fails when
-it can't start: a configuration that certforge refuses, an account that it
-can neither load nor register. Nothing due is no failure, and neither is a
-key rotation that waits for its TLSA records.
+it can't go on: a configuration that certforge refuses, or, once a
+certificate is due, an account that it can neither load nor register.
+Nothing due is no failure, and neither is a key rotation that waits for its
+TLSA records.
 
 TLSA records and hooks that failed aren't tried again by the next run,
 which finds the certificate renewed and ends well: publish the records
@@ -269,6 +276,8 @@ To notice more than the service does:
   has come or whose `domains` changed. After the day's run, that is a
   certificate that failed, or one whose key rotation waits for its TLSA
   records.
+- `sudo certforge account show` fails when the account doesn't load, which
+  `renew` notices only once a certificate is due.
 - A check from the outside on the certificate that a service presents,
   and on its expiry, covers a hook that didn't reload the service too.
 - `certforge dane-check` exits with the status 1 when a TLSA record is
@@ -280,8 +289,9 @@ Back up `/etc/certforge`: the configuration, the account, the TSIG secret
 and the keys. A certificate can be issued anew, but a lost key is replaced
 by a new one, which changes the TLSA records of DANE at the next renewal
 without pre-publication. A lost account file is replaced by a new account
-at the next run. A file of either that exists but doesn't load is replaced
-by nothing: certforge stops, and says why ([An account or a key that doesn't
+when the next certificate is due. A file of either that exists but doesn't
+load is replaced by nothing: certforge stops, and says why ([An account or
+a key that doesn't
 load](troubleshooting.md#an-account-or-a-key-that-doesnt-load)).
 
 Credentials in `/etc/credstore.encrypted` can be read on their host only,
@@ -294,7 +304,8 @@ of what they hold where backups are kept safe, or plan to make new ones.
 
 certforge connects:
 
-- to the CA, over HTTPS, at each run, as it loads the account;
+- to the CA, over HTTPS, when a certificate is due, and for the commands
+  `account`;
 - to the server of each DNS client that a renewal needs, over TCP, port 53
   by default;
 - to nothing else, and the CA connects to it only for HTTP-01, on port 80,

@@ -25,12 +25,13 @@ pub struct Cli {
     #[arg(short, long, action = clap::ArgAction::Count)]
     pub verbose: u8,
 
-    /// Have `renew` and `issue` say what they would renew, and `dane-publish`
+    /// Have `renew` and `issue` say what they would do, and `dane-publish`
     /// print the records
     ///
-    /// `renew` and `issue` order no certificate, write no key or certificate
-    /// and run no hook. They can still register an ACME account when there
-    /// is none, and write the state file.
+    /// `renew` and `issue` read the files and do nothing else: they ask
+    /// neither the CA nor a DNS server, write no file and run no hook. The
+    /// other commands ignore the option, `account create` and `account
+    /// deactivate` among them.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
 

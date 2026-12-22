@@ -22,28 +22,28 @@ pub async fn run_hooks(hooks: &[HookConfig], dry_run: bool) -> Vec<Result<()>> {
 async fn run_hook(hook: &HookConfig, dry_run: bool) -> Result<()> {
     match hook {
         HookConfig::SystemdReload { unit } => {
-            tracing::info!(%unit, "reloading systemd unit");
             if dry_run {
                 tracing::info!(%unit, "dry-run: would reload unit");
                 return Ok(());
             }
+            tracing::info!(%unit, "reloading systemd unit");
             systemd_unit_action(unit, "reload").await
         }
         HookConfig::SystemdRestart { unit } => {
-            tracing::info!(%unit, "restarting systemd unit");
             if dry_run {
                 tracing::info!(%unit, "dry-run: would restart unit");
                 return Ok(());
             }
+            tracing::info!(%unit, "restarting systemd unit");
             systemd_unit_action(unit, "restart").await
         }
         HookConfig::Command { command } => {
             let cmd_str = command.join(" ");
-            tracing::info!(command = %cmd_str, "running command hook");
             if dry_run {
                 tracing::info!(command = %cmd_str, "dry-run: would run command");
                 return Ok(());
             }
+            tracing::info!(command = %cmd_str, "running command hook");
             run_command(command).await
         }
     }

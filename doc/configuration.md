@@ -92,9 +92,9 @@ one is used.
 
 A file that holds the ACME account: its private key, the URL that the CA
 knows it by and the URL of the CA's directory, as JSON. certforge writes
-it, with the mode `0600`, when it registers the account: with
-`certforge account create`, or at a run that finds no file there. Keep a
-copy ([Backups](production.md#backups)).
+it, with the mode `0600`, when it registers the account: with `certforge
+account create`, or at a run that has a certificate to order and finds no
+file there. Keep a copy ([Backups](production.md#backups)).
 
 ### `acme.contact`
 
@@ -487,11 +487,9 @@ The options come before the command, as in `certforge --dry-run renew`.
 - `--state-dir DIR`: the directory of the state that certforge keeps
   between runs, which is a key rotation that waits for its TLSA records
   ([Key rotation](dane.md#key-rotation)). Default: `/var/lib/certforge`.
-- `--dry-run`, `-n`: `renew` and `issue` say what they would renew, and
-  order no certificate, write no key or certificate and run no hook;
-  `dane-publish` prints the records rather than publishing them. A dry
-  run isn't free of effects yet
-  ([Known problems](troubleshooting.md#known-problems)).
+- `--dry-run`, `-n`: `renew` and `issue` log what they would do, as
+  `dry-run: would issue certificate`, and `dane-publish` prints the records
+  rather than publishing them ([A dry run](#a-dry-run)).
 - `--verbose`, `-v`: more detail in the log. `-v` adds the debug messages
   of certforge, `-vv` its trace messages, and `-vvv` those of the
   libraries that it uses. `RUST_LOG` in the environment takes precedence,
@@ -527,13 +525,40 @@ The commands:
   deletes its file.
 
 `--name` with a name that no certificate has is not an error: the command
-finds no certificate to work on. certforge exits with the status 0 when all
-went well, which includes a certificate that isn't due, and with 1 when
-something failed: a renewal, its TLSA records or a hook, once `renew` has
-tried every certificate ([When a renewal
-fails](production.md#when-a-renewal-fails)), a configuration that it
-refuses, or an account that it can neither load nor register. A command
-line that it doesn't understand is a 2.
+finds no certificate to work on, and `renew` logs `no certificate is due`.
+certforge exits with the status 0 when all went well, which includes a
+certificate that isn't due, and with 1 when something failed: a renewal,
+its TLSA records or a hook, once `renew` has tried every certificate ([When
+a renewal fails](production.md#when-a-renewal-fails)), a configuration that
+it refuses, or an account that it needs and can neither load nor register.
+A command line that it doesn't understand is a 2.
+
+### A dry run
+
+With `--dry-run`, `renew` and `issue` find out which certificates are due,
+and log a message that starts with `dry-run: would` for each thing that the
+same run would do without it: register an ACME account, publish the TLSA
+record of a [key rotation](dane.md#key-rotation), issue a certificate, write
+a new key, publish the TLSA records, run a hook, or set the mode or the
+owner of a file.
+
+A dry run does none of these. It reads the files of the configuration and
+the state, writes none, and asks neither the CA nor a DNS server. So it
+fails, with the status 1, when an account or a key that it needs [doesn't
+load](troubleshooting.md#an-account-or-a-key-that-doesnt-load), but it can't
+tell whether the CA knows the account, whether a challenge would pass, or
+whether a DNS server would take an update.
+
+```sh
+sudo certforge --dry-run renew
+sudo certforge --dry-run issue --name mail
+```
+
+`dane-publish` with `--dry-run` reads the certificates and prints their
+records ([When the records are
+published](dane.md#when-the-records-are-published)). The other commands
+ignore the option: `account create` and `account deactivate` do their work
+all the same.
 
 ## The environment
 

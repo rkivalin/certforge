@@ -32,8 +32,8 @@ problem removes its entry, and the pointers to it, in the same commit.
   `config-check`, `dane-publish`, `dane-check` and `account` are there,
   and `renew` and `issue`, which is a forced renewal of one certificate,
   are in `renew.rs`. There is no library crate: the tests are unit tests
-  in the modules, but for `tests/logging.rs` and `tests/exit_status.rs`,
-  which run the binary.
+  in the modules, but for `tests/logging.rs`, `tests/exit_status.rs` and
+  `tests/dry_run.rs`, which run the binary.
 - `logging.rs` writes the log, to the standard output, and the error that
   ends a run, to the standard error. When `JOURNAL_STREAM` names the stream
   by its device and inode, as systemd does for a service, each line starts
@@ -48,16 +48,17 @@ problem removes its entry, and the pointers to it, in the same commit.
 - `renew.rs` is a run of `renew` or `issue`. For each certificate, it
   decides whether it is due, by its expiry and its names (`certs.rs`), and
   which key it gets (the one on disk, a new one, or a rotated one, whose
-  TLSA records `pre_publish` publishes a run ahead), places the order
-  through `acme.rs`, which wraps instant-acme and keeps the account, answers
-  the challenges with the solvers of `solver/`, and then writes the
-  certificate and the key (`files.rs`) with their modes and owners
-  (`permissions.rs`), publishes the TLSA records (`dane.rs`) and runs the
-  hooks (`hooks.rs`). What fails doesn't stop the rest, and the run ends
-  with an error that names it all. `state.rs` keeps a key rotation, whose
-  records are still to be published or wait for the TTL of the old ones, in
-  `state.json` in the state directory, with its key in `pending/`, until the
-  certificate is issued.
+  TLSA records `pre_publish` publishes a run ahead). A dry run logs the
+  rest and stops there. Otherwise it places the order through `acme.rs`,
+  which wraps instant-acme and keeps the account, loaded or registered for
+  the first order of the run, answers the challenges with the solvers of
+  `solver/`, and then writes the certificate and the key (`files.rs`) with
+  their modes and owners (`permissions.rs`), publishes the TLSA records
+  (`dane.rs`) and runs the hooks (`hooks.rs`). What fails doesn't stop the
+  rest, and the run ends with an error that names it all. `state.rs` keeps
+  a key rotation, whose records are still to be published or wait for the
+  TTL of the old ones, in `state.json` in the state directory, with its key
+  in `pending/`, until the certificate is issued.
 - `solver/` has a file for each challenge: `dns01.rs` adds and removes the
   TXT record, `http01.rs` serves the token from a server of its own or
   writes it under a webroot, and `tls_alpn01.rs` answers on TLS.
@@ -125,7 +126,8 @@ cargo run -- -c examples/config.toml config-check
   keys (`keys.rs`), reading a certificate (`certs.rs`), writing the files
   of a run (`files.rs`, `renew.rs`), loading or making an account
   (`acme.rs`), runs of `renew` and `issue` at a CA in memory, which checks
-  the challenges of a solver that listens on loopback (`renew.rs`),
+  the challenges of a solver that listens on loopback (`renew.rs`), dry
+  runs, which change nothing (`renew.rs`, `tests/dry_run.rs`),
   the form of the log (`logging.rs`, and `tests/logging.rs` with files in
   place of the journal's stream), the TLS-ALPN-01 solver
   (`solver/tls_alpn01.rs`, with handshakes on loopback), the dynamic
@@ -136,15 +138,16 @@ cargo run -- -c examples/config.toml config-check
   challenge, runs a hook or `systemd-creds`, which is a program that fails
   in the tests: a change to those is tried against the CA and the DNS
   server below.
-- `config-check`, `status` and `--dry-run dane-publish` read files and do
-  nothing else, so they run anywhere, with `-c` and `--state-dir` pointing
-  at files of your own. `renew`, `issue` and `account` reach the CA, even
-  with `--dry-run`, and `dane-check` and `dane-publish` without it the DNS
-  server. Run those only as below, in a network namespace that has nothing
-  but loopback, with a configuration whose `directory_url` is the local
-  CA: a configuration without one uses Let's Encrypt's production. Never
-  run them against Let's Encrypt, its staging environment included, or a
-  real DNS server.
+- `config-check`, `status`, and `renew`, `issue` and `dane-publish` with
+  `--dry-run` read files and do nothing else, so they run anywhere, with
+  `-c` and `--state-dir` pointing at files of your own. Without it, `renew`
+  and `issue` reach the CA and the DNS server, and `dane-publish` the DNS
+  server. `dane-check` always reaches the DNS server, and `account` the CA,
+  whether or not `--dry-run` is there. Run those only as below, in a
+  network namespace that has nothing but loopback, with a configuration
+  whose `directory_url` is the local CA: a configuration without one uses
+  Let's Encrypt's production. Never run them against Let's Encrypt, its
+  staging environment included, or a real DNS server.
 
 ### The reference
 

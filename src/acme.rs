@@ -42,6 +42,21 @@ fn account_path(config: &AcmeConfig) -> &Path {
     path.unwrap_or(Path::new(""))
 }
 
+/// What the errors of loading the account call it.
+const WHAT: &str = "ACME account";
+
+/// Reads the file of the account.
+async fn load_credentials(config: &AcmeConfig) -> Result<AccountCredentials> {
+    let data = credentials::load_secret(
+        WHAT,
+        config.account_key_credential.as_deref(),
+        config.account_key_path.as_deref(),
+    )
+    .await?;
+    serde_json::from_slice(&data)
+        .map_err(|e| credentials::load_error(WHAT, account_path(config), e))
+}
+
 /// The index of the domain that an authorization is for. `identifier` is its
 /// name, with `*.` before that of a wildcard.
 fn domain_index(identifier: &str, domains: &[(&str, ChallengeType)]) -> Result<usize> {
@@ -74,18 +89,20 @@ impl AcmeClient {
         Self::load_with(config, &Account::builder).await
     }
 
-    async fn load_with(config: &AcmeConfig, builder: Builder<'_>) -> Result<Self> {
-        const WHAT: &str = "ACME account";
-        let data = credentials::load_secret(
-            WHAT,
-            config.account_key_credential.as_deref(),
-            config.account_key_path.as_deref(),
-        )
-        .await?;
+    /// Whether there is an account that [`AcmeClient::new`] would load rather
+    /// than register one. Reads its file and asks the CA nothing. An account
+    /// that can't be read is an error.
+    pub async fn has_account(config: &AcmeConfig) -> Result<bool> {
+        match load_credentials(config).await {
+            Ok(_) => Ok(true),
+            Err(Error::CredentialNotFound { .. }) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
 
+    async fn load_with(config: &AcmeConfig, builder: Builder<'_>) -> Result<Self> {
+        let creds = load_credentials(config).await?;
         let path = account_path(config);
-        let creds: AccountCredentials =
-            serde_json::from_slice(&data).map_err(|e| credentials::load_error(WHAT, path, e))?;
         let account = builder()?
             .from_credentials(creds)
             .await

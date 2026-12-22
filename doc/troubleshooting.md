@@ -108,9 +108,10 @@ When a challenge fails, look at the challenge:
 
 certforge makes a new account or a new key only when there is no file of
 one. When there is a file that it can't use, it leaves it as it is and
-stops: the whole run for the account, printed as the `Error:` that ends it,
-and the certificate for a key, logged as `certificate renewal failed`. The
-message names the file and, after it, the cause:
+stops: the whole run for the account, printed as the `Error:` that ends it
+once a certificate is due, and the certificate for a key, logged as
+`certificate renewal failed`. The message names the file and, after it, the
+cause:
 
 | The cause | What it means |
 | --------- | ------------- |
@@ -220,7 +221,3 @@ fixes it.
 - **RSA keys.** `config-check` takes `key_type = "rsa2048"` and
   `"rsa4096"`, but the renewal fails with `RSA key generation not yet
   supported`. Use `ecdsa-p256` or `ecdsa-p384`.
-- **Dry runs.** `--dry-run` with `renew` or `issue` can still register an
-  ACME account when there is none, and write the state file, with what it
-  holds already. Use `status` and `config-check` to see what a run would
-  do.

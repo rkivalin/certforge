@@ -6,7 +6,7 @@ use instant_acme::{Account, ChallengeType};
 
 use crate::acme::{AcmeClient, Builder};
 use crate::certs::CertInfo;
-use crate::config::{CertificateConfig, Config, DaneSelector, SolverConfig};
+use crate::config::{CertificateConfig, Config, DaneConfig, DaneSelector, SolverConfig};
 use crate::credentials;
 use crate::dane;
 use crate::dns::tsig;
@@ -138,7 +138,9 @@ async fn run_at(
         }
     }
 
-    let acme = AcmeClient::new(&config.acme, builder).await?;
+    let mut account = None;
+    let mut account_checked = false;
+    let mut any_due = false;
 
     for cert_config in &config.certificates {
         if let Some(filter) = name_filter
@@ -147,9 +149,34 @@ async fn run_at(
             continue;
         }
 
-        match renew_certificate(&run, &acme, cert_config, &mut state).await {
-            Ok(None) => {}
-            Ok(Some(failed)) => {
+        let preparation = prepare_renewal(&run, cert_config, &mut state).await;
+        any_due |= !matches!(preparation, Ok(Preparation::NotDue));
+        let renewal = match preparation {
+            Ok(Preparation::Ready(renewal)) => renewal,
+            Ok(Preparation::NotDue | Preparation::Deferred) => continue,
+            Err(e) => {
+                failures.push(format!("the renewal of {}", cert_config.name));
+                tracing::error!(name = %cert_config.name, error = %e, "certificate renewal failed");
+                continue;
+            }
+        };
+
+        if dry_run {
+            if !account_checked && !AcmeClient::has_account(&config.acme).await? {
+                tracing::info!(directory = %config.acme.directory_url, "dry-run: would register an ACME account");
+            }
+            account_checked = true;
+            describe_renewal(cert_config, &renewal).await;
+            pending_hooks.extend(cert_config.hooks.iter().cloned());
+            continue;
+        }
+
+        let acme = match &account {
+            Some(acme) => acme,
+            None => account.insert(AcmeClient::new(&config.acme, builder).await?),
+        };
+        match issue_certificate(&run, acme, cert_config, renewal, &mut state).await {
+            Ok(failed) => {
                 tracing::info!(name = %cert_config.name, "certificate renewed successfully");
                 state_dirty = true;
                 pending_hooks.extend(cert_config.hooks.iter().cloned());
@@ -161,6 +188,9 @@ async fn run_at(
             }
         }
     }
+    if !any_due {
+        tracing::info!("no certificate is due");
+    }
 
     // Run named hooks in config definition order, skipping those not triggered
     if !pending_hooks.is_empty() {
@@ -168,7 +198,11 @@ async fn run_at(
             if !pending_hooks.contains(&named_hook.name) {
                 continue;
             }
-            tracing::info!(hook = %named_hook.name, "running named hook");
+            if dry_run {
+                tracing::info!(hook = %named_hook.name, "dry-run: would run named hook");
+            } else {
+                tracing::info!(hook = %named_hook.name, "running named hook");
+            }
             let results = hooks::run_hooks(std::slice::from_ref(&named_hook.hook), dry_run).await;
             for result in &results {
                 if let Err(e) = result {
@@ -189,21 +223,42 @@ async fn run_at(
     }
 }
 
-/// Renews a certificate if it is due, or with `force` whether or not it is.
-/// Returns `None` when it wasn't renewed, and otherwise what failed after its
-/// files were written.
-async fn renew_certificate(
-    run: &Run<'_>,
-    acme: &AcmeClient,
-    cert_config: &CertificateConfig,
+/// What a run finds when it looks at a certificate.
+enum Preparation<'a> {
+    /// The certificate isn't due.
+    NotDue,
+    /// A key rotation waits for the TTL of its TLSA records.
+    Deferred,
+    /// The certificate is to be ordered.
+    Ready(Box<Renewal<'a>>),
+}
+
+/// What the order of a certificate needs.
+struct Renewal<'a> {
+    key: KeyResult,
+    csr: rcgen::CertificateSigningRequest,
+    /// The solver of each domain.
+    solver_names: Vec<&'a str>,
+    /// Each domain, with the type of its challenge.
+    desired_types: Vec<(&'a str, ChallengeType)>,
+    cert_attributes: Attributes,
+    key_attributes: Attributes,
+}
+
+/// Looks at whether a certificate is due, which it always is with `force`, and
+/// gets all that its order needs, without asking the CA. The TLSA records of a
+/// key rotation are published here, except in a dry run, which writes nothing.
+async fn prepare_renewal<'a>(
+    run: &Run<'a>,
+    cert_config: &'a CertificateConfig,
     state: &mut State,
-) -> Result<Option<Vec<String>>> {
+) -> Result<Preparation<'a>> {
     let &Run {
         config,
         state_dir,
         force,
         dry_run,
-        ref solvers,
+        ..
     } = run;
 
     // Check pending key rotation
@@ -214,7 +269,7 @@ async fn renew_certificate(
             tracing::info!(name = %cert_config.name, "pending key rotation TTL expired, completing renewal");
         } else {
             tracing::info!(name = %cert_config.name, "pending key rotation, waiting for TTL expiry");
-            return Ok(None);
+            return Ok(Preparation::Deferred);
         }
     }
 
@@ -225,7 +280,7 @@ async fn renew_certificate(
             tracing::info!(name = %cert_config.name, %change, "domains changed, renewing");
         } else if !cert.expires_within_days(cert_config.renew_before_days) {
             tracing::info!(name = %cert_config.name, days_remaining = days, "certificate does not need renewal");
-            return Ok(None);
+            return Ok(Preparation::NotDue);
         } else {
             tracing::info!(name = %cert_config.name, days_remaining = days, "certificate expiring soon, renewing");
         }
@@ -252,20 +307,14 @@ async fn renew_certificate(
         .collect::<Result<Vec<_>>>()?;
 
     // Determine key pair
-    let key_result = determine_key(config, cert_config, state, state_dir, dry_run).await?;
-    let key_result = match key_result {
-        Some(k) => k,
-        None => return Ok(None), // Pre-publication deferred
+    let key = determine_key(config, cert_config, state, state_dir, dry_run).await?;
+    let Some(key) = key else {
+        return Ok(Preparation::Deferred);
     };
-
-    if dry_run {
-        tracing::info!(name = %cert_config.name, "dry-run: would issue certificate");
-        return Ok(Some(Vec::new()));
-    }
 
     // Generate CSR
     tracing::debug!(name = %cert_config.name, domains = ?cert_config.domains, key_type = ?cert_config.key_type, "generating CSR");
-    let pkcs8_der = rustls_pki_types::PrivatePkcs8KeyDer::from(key_result.key.pkcs8_der.as_slice());
+    let pkcs8_der = rustls_pki_types::PrivatePkcs8KeyDer::from(key.key.pkcs8_der.as_slice());
     let rcgen_alg = match cert_config.key_type {
         crate::config::KeyType::EcdsaP256 => &rcgen::PKCS_ECDSA_P256_SHA256,
         crate::config::KeyType::EcdsaP384 => &rcgen::PKCS_ECDSA_P384_SHA384,
@@ -289,6 +338,53 @@ async fn renew_certificate(
             Ok((domain.as_str(), solver_challenge_type(config, solver_name)?))
         })
         .collect::<Result<Vec<_>>>()?;
+
+    Ok(Preparation::Ready(Box::new(Renewal {
+        key,
+        csr,
+        solver_names,
+        desired_types,
+        cert_attributes,
+        key_attributes,
+    })))
+}
+
+/// Logs what a run that isn't dry would do for a certificate that is due.
+async fn describe_renewal(cert_config: &CertificateConfig, renewal: &Renewal<'_>) {
+    let name = &cert_config.name;
+    tracing::info!(%name, domains = ?cert_config.domains, "dry-run: would issue certificate");
+    if renewal.key.save.is_some() {
+        tracing::info!(%name, "dry-run: would write a new private key");
+    }
+    for dane_config in &cert_config.dane {
+        tracing::info!(%name, names = ?dane_config.names, "dry-run: would publish DANE TLSA records");
+    }
+    hooks::run_hooks(&cert_config.inline_hooks, true).await;
+}
+
+/// Orders a certificate, writes it, publishes its TLSA records and runs its
+/// inline hooks. Returns what failed after its files were written.
+async fn issue_certificate(
+    run: &Run<'_>,
+    acme: &AcmeClient,
+    cert_config: &CertificateConfig,
+    renewal: Box<Renewal<'_>>,
+    state: &mut State,
+) -> Result<Vec<String>> {
+    let &Run {
+        config,
+        state_dir,
+        ref solvers,
+        ..
+    } = run;
+    let Renewal {
+        key: key_result,
+        csr,
+        solver_names,
+        desired_types,
+        cert_attributes,
+        key_attributes,
+    } = *renewal;
 
     // Create ACME order
     tracing::debug!(name = %cert_config.name, domains = ?cert_config.domains, "creating ACME order");
@@ -386,7 +482,7 @@ async fn renew_certificate(
 
     // Run inline (per-certificate) hooks
     if !cert_config.inline_hooks.is_empty() {
-        let hook_results = hooks::run_hooks(&cert_config.inline_hooks, dry_run).await;
+        let hook_results = hooks::run_hooks(&cert_config.inline_hooks, false).await;
         for result in &hook_results {
             if let Err(e) = result {
                 failures.push(format!("an inline hook of {}", cert_config.name));
@@ -395,7 +491,7 @@ async fn renew_certificate(
         }
     }
 
-    Ok(Some(failures))
+    Ok(failures)
 }
 
 /// Key determination result.
@@ -433,10 +529,7 @@ async fn determine_key(
     }
 
     if cert_config.rotate_key {
-        let needs_pre_publish = cert_config
-            .dane
-            .iter()
-            .any(|d| d.pre_publish && d.selector == DaneSelector::Spki);
+        let needs_pre_publish = cert_config.dane.iter().any(pre_publishes);
 
         let keep_key = pending_key.is_none();
         let new_key = match pending_key {
@@ -445,9 +538,13 @@ async fn determine_key(
         };
 
         if needs_pre_publish {
-            tracing::info!(name = %cert_config.name, "pre-publishing TLSA for key rotation");
-
-            if !dry_run {
+            if dry_run {
+                let blocks = cert_config.dane.iter().filter(|dane| pre_publishes(dane));
+                for dane_config in blocks {
+                    tracing::info!(name = %cert_config.name, names = ?dane_config.names, "dry-run: would pre-publish TLSA for key rotation");
+                }
+            } else {
+                tracing::info!(name = %cert_config.name, "pre-publishing TLSA for key rotation");
                 if keep_key {
                     let pending_dir = state_dir.join("pending");
                     let pending_key_path = pending_dir.join(format!("{}.key", cert_config.name));
@@ -474,16 +571,16 @@ async fn determine_key(
                     state.save(state_dir)?;
                 }
 
-                let max_ttl = pre_publish_dane(config, cert_config, &new_key, dry_run).await?;
+                let max_ttl = pre_publish_dane(config, cert_config, &new_key).await?;
 
                 if let Some(pending) = state.pending_rotations.get_mut(&cert_config.name) {
                     pending.published_at = Some(chrono::Utc::now());
                     pending.old_ttl = max_ttl;
                 }
                 state.save(state_dir)?;
+                tracing::info!(name = %cert_config.name, "TLSA pre-published, renewal deferred to next run");
             }
 
-            tracing::info!(name = %cert_config.name, "TLSA pre-published, renewal deferred to next run");
             return Ok(None);
         }
 
@@ -619,28 +716,20 @@ fn cert_write_error(cert_config: &CertificateConfig, error: impl Display) -> Err
     ))
 }
 
+/// Whether the records of a DANE block are published ahead of a new key.
+fn pre_publishes(dane: &DaneConfig) -> bool {
+    dane.pre_publish && dane.selector == DaneSelector::Spki
+}
+
 async fn pre_publish_dane(
     config: &Config,
     cert_config: &CertificateConfig,
     new_key: &CertKeyPair,
-    dry_run: bool,
 ) -> Result<u32> {
     let mut max_ttl = 0;
 
-    for dane_config in &cert_config.dane {
-        if !dane_config.pre_publish || dane_config.selector != DaneSelector::Spki {
-            continue;
-        }
-
+    for dane_config in cert_config.dane.iter().filter(|dane| pre_publishes(dane)) {
         max_ttl = max_ttl.max(dane_config.ttl);
-
-        if dry_run {
-            tracing::info!(
-                "dry-run: would pre-publish TLSA for {:?}",
-                dane_config.names
-            );
-            continue;
-        }
 
         let records = dane::compute_tlsa_from_key(new_key, dane_config)?;
         let record = &records[0];
@@ -657,10 +746,12 @@ async fn pre_publish_dane(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
+    use std::time::SystemTime;
 
     use hickory_proto::op::{Message, UpdateMessage};
     use tokio::io::AsyncReadExt;
@@ -1088,7 +1179,12 @@ pre_publish = true
             .await
             .unwrap();
         let mut state = State::default();
-        let result = renew_certificate(&run, &acme, &config.certificates[0], &mut state).await;
+        let certificate = &config.certificates[0];
+        let preparation = prepare_renewal(&run, certificate, &mut state).await;
+        let Ok(Preparation::Ready(renewal)) = preparation else {
+            panic!("the certificate isn't ready to be ordered");
+        };
+        let result = issue_certificate(&run, &acme, certificate, renewal, &mut state).await;
         let lines = journal.lock().unwrap().clone();
         (result.err().map(|error| error.to_string()), lines)
     }
@@ -1293,6 +1389,155 @@ pre_publish = true
             None,
             "nothing is due, so nothing fails"
         );
+    }
+
+    #[tokio::test]
+    async fn asks_the_ca_nothing_when_no_certificate_is_due() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let account = directory.join("account.key");
+        let ca = TestCa::default();
+
+        assert_eq!(renew(&ca, &config(directory, ""), directory).await, None);
+        assert_eq!(ca.requests(), 0, "no certificate is configured");
+        assert!(!account.exists());
+
+        let config = config(directory, MAIL);
+        issue(&ca, &config, directory).await;
+        let requests = ca.requests();
+        fs::write(&account, "{").unwrap();
+        assert_eq!(renew(&ca, &config, directory).await, None);
+        assert_eq!(ca.requests(), requests, "the certificate isn't due");
+
+        fs::remove_file(directory.join("mail.pem")).unwrap();
+        let error = renew(&ca, &config, directory).await.unwrap();
+        assert!(
+            error.starts_with("failed to load the ACME account from "),
+            "an account that doesn't load ends a run that needs it: {error}"
+        );
+        assert_eq!(ca.requests(), requests);
+    }
+
+    /// What is under `directory`: the mode, the time of the last change and,
+    /// for a file, the contents of each.
+    fn snapshot(directory: &Path) -> BTreeMap<PathBuf, (u32, SystemTime, Option<Vec<u8>>)> {
+        let mut found = BTreeMap::new();
+        let mut paths = vec![directory.to_owned()];
+        while let Some(path) = paths.pop() {
+            let metadata = fs::metadata(&path).unwrap();
+            if metadata.is_dir() {
+                let entries = fs::read_dir(&path).unwrap();
+                paths.extend(entries.map(|entry| entry.unwrap().path()));
+            }
+            let entry = (
+                metadata.permissions().mode(),
+                metadata.modified().unwrap(),
+                fs::read(&path).ok(),
+            );
+            found.insert(path, entry);
+        }
+        found
+    }
+
+    /// Checks that a dry run of `renew --force` ends well, asks the CA and the
+    /// DNS server at `dns` nothing, and changes nothing in `directory`, whose
+    /// files are made read-only for it.
+    async fn assert_dry(
+        what: &str,
+        ca: &TestCa,
+        dns: &std::net::TcpListener,
+        config: &Config,
+        directory: &Path,
+    ) {
+        let set_mode = |mode| {
+            for each in [directory.to_owned(), directory.join("state")] {
+                if each.exists() {
+                    fs::set_permissions(each, fs::Permissions::from_mode(mode)).unwrap();
+                }
+            }
+        };
+        set_mode(0o555);
+        let (before, requests) = (snapshot(directory), ca.requests());
+        let state = directory.join("state");
+        let result = run_at(&|| ca.builder(), config, &state, None, true, true).await;
+        let after = snapshot(directory);
+        set_mode(0o755);
+
+        assert!(result.is_ok(), "{what}: {result:?}");
+        for path in before.keys().chain(after.keys()) {
+            let same = before.get(path) == after.get(path);
+            assert!(same, "{what}: the run changed {}", path.display());
+        }
+        assert_eq!(ca.requests(), requests, "{what}: requests to the CA");
+        let connection = dns.accept().map_err(|error| error.kind());
+        let none = std::io::ErrorKind::WouldBlock;
+        assert_eq!(
+            connection.unwrap_err(),
+            none,
+            "{what}: the DNS server is asked"
+        );
+    }
+
+    #[tokio::test]
+    async fn changes_nothing_in_a_dry_run() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        fs::write(directory.join("tsig.key"), "c2VjcmV0").unwrap();
+        let dns = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        dns.set_nonblocking(true).unwrap();
+        let port = dns.local_addr().unwrap().port();
+        let hook = "type = \"command\"\ncommand = [\"touch\", \"DIR/hooked\"]\n";
+        let tables = |rotate: bool| {
+            format!(
+                "[dns.main]\nserver = \"127.0.0.1\"\nport = {port}\nzone = \"example.com\"\n\
+                 tsig_key_path = \"DIR/tsig.key\"\ntsig_key_name = \"certforge.\"\n\
+                 [[hook]]\nname = \"named\"\n{hook}\
+                 {MAIL}hooks = [\"named\"]\nrotate_key = {rotate}\n\
+                 [[certificate.dane]]\ndns = \"main\"\nnames = [\"_25._tcp.mail.example.com\"]\n\
+                 pre_publish = true\n\
+                 [[certificate.hook]]\n{hook}"
+            )
+        };
+        let keeps = config(directory, &tables(false));
+        let rotates = config(directory, &tables(true));
+        let ca = TestCa::default();
+
+        assert_dry("without an account", &ca, &dns, &keeps, directory).await;
+        issue(&ca, &config(directory, MAIL), directory).await;
+        assert_dry("a certificate that is due", &ca, &dns, &keeps, directory).await;
+        assert_dry("a rotation that starts", &ca, &dns, &rotates, directory).await;
+
+        let state_dir = directory.join("state");
+        let pending = state_dir.join("pending/mail.key");
+        let key = CertKeyPair::generate(&KeyType::EcdsaP256).unwrap();
+        files::write(
+            &pending,
+            key.to_pem().as_bytes(),
+            &Attributes::mode(KEY_MODE),
+        )
+        .unwrap();
+        let now = chrono::Utc::now();
+        let published = [
+            ("a rotation whose records aren't published", None),
+            ("a rotation before its TTL", Some(now)),
+            (
+                "a rotation after its TTL",
+                Some(now - chrono::TimeDelta::hours(1)),
+            ),
+        ];
+        for (what, published_at) in published {
+            let mut state = State::default();
+            let rotation = PendingRotation {
+                pending_key_path: pending.clone(),
+                published_at,
+                old_ttl: 300,
+            };
+            state.pending_rotations.insert("mail".to_owned(), rotation);
+            state.save(&state_dir).unwrap();
+            assert_dry(what, &ca, &dns, &rotates, directory).await;
+        }
+        fs::remove_file(&pending).unwrap();
+        assert_dry("a rotation without its key", &ca, &dns, &rotates, directory).await;
     }
 
     #[tokio::test]

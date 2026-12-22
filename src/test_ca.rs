@@ -33,6 +33,7 @@ pub struct TestCa(Arc<Mutex<Inner>>);
 
 #[derive(Default)]
 struct Inner {
+    requests: usize,
     /// How many more requests get no answer.
     unreachable: usize,
     refused: HashSet<String>,
@@ -84,6 +85,11 @@ impl TestCa {
     pub fn check(&self, challenge_type: &str, address: SocketAddr) {
         let checked = &mut self.0.lock().unwrap().checked;
         checked.insert(challenge_type.to_owned(), address);
+    }
+
+    /// How many requests were sent, whether or not they got an answer.
+    pub fn requests(&self) -> usize {
+        self.0.lock().unwrap().requests
     }
 
     /// How many accounts were registered.
@@ -340,6 +346,7 @@ impl HttpClient for TestCa {
         Box::pin(async move {
             {
                 let mut inner = ca.0.lock().unwrap();
+                inner.requests += 1;
                 if inner.unreachable > 0 {
                     inner.unreachable -= 1;
                     return Err(instant_acme::Error::Str("the network is down"));
