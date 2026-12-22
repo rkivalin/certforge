@@ -80,8 +80,9 @@ the same commit, and the section with its last entry.
 - `reference.rs` and `reference_data.rs` are built in the tests alone, as
   [The reference](#the-reference) says, and so is `test_ca.rs`, a CA in
   memory that answers instant-acme's requests in the tests of `acme.rs` and
-  `renew.rs`: it issues certificates, and checks an HTTP-01 or TLS-ALPN-01
-  challenge where a test names the address of the solver.
+  `renew.rs`: it issues certificates, checks an HTTP-01 or TLS-ALPN-01
+  challenge where a test names the address of the solver, and fails a
+  challenge or an order with the problem that a test gives it.
 - `examples/` holds what a package installs beside the binary: the units,
   `certforge.service` and `certforge.timer`, and the configuration,
   `config.toml`, with most settings in comments. The tests of the

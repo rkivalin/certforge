@@ -73,7 +73,10 @@ These are logged as the `error` of `certificate renewal failed`.
 
 | The error says | What it means |
 | -------------- | ------------- |
-| `ACME error: order became invalid` | The CA checked a challenge and it failed. certforge doesn't log the reason that the CA gives; the usual ones are below. |
+| `ACME error: the CA refused the dns-01 challenge for …: …`, `… the http-01 challenge for …: …`, `… the tls-alpn-01 challenge for …: …` | The CA checked the challenge for that name and it failed, for the reason after the name, in the CA's words. What usually lies behind it is below. When several names failed, each follows with its own reason. |
+| `ACME error: the CA refused the challenge for …: no reason given` | The CA refused to validate that name, and gave no reason for any of its challenges. |
+| `ACME error: the CA refused the order: …` | The CA refused the order itself, for the reason that follows, in its words. Usually the challenges passed, and the CA then didn't issue the certificate. `; the order: …` can also follow the reasons of challenges that failed. |
+| `ACME error: order became invalid` | The order can't be used any more, and the CA named neither a challenge that failed nor a reason of the order, as for an order that expired. The next run makes another. When certforge couldn't read the reason from the CA, it logs `failed to read an authorization of the invalid order`, a warning, before. |
 | `ACME error: order still pending after max retries` | The CA hadn't finished checking the challenges after about a minute. The next run tries again. |
 | `ACME error: no Http01 challenge for *.example.com` | The CA doesn't offer that challenge for that domain: a wildcard needs DNS-01, and an address HTTP-01 or TLS-ALPN-01 ([Challenges](challenges.md)). |
 | `ACME error: the authorization for … is invalid`, `… is expired` and the like | The CA answered a new order with an authorization that can't be used any more. The next run makes another order. |
@@ -91,7 +94,10 @@ These are logged as the `error` of `certificate renewal failed`.
 | `config error: user '…' not found`, `… group '…' not found` | A user or a group of [`key_owner`](configuration.md#certificatekey_owner) and its siblings that the system doesn't have. Nothing is ordered or written: fix the name, and the next run renews the certificate. |
 | `certificate error: failed to write certificate to …`, `key error: failed to write key to …` | The path can't be written, as under `/home`, which the service can't reach ([The user it runs as](production.md#the-user-it-runs-as)), or on a full disk. The certificate and the key are as they were. `Device or resource busy` is a file that is a mount of its own: mount its directory instead ([How the files are written](production.md#how-the-files-are-written)). |
 
-When a challenge fails, look at the challenge:
+When the CA refuses a challenge, start from its reason, which follows the
+name. It is the CA's own words, which say what it found or couldn't reach,
+and then the type of the error in parentheses, or one of the two alone when
+the CA gives only that. What usually lies behind it depends on the challenge:
 
 - **DNS-01**: the TXT record wasn't on the server that the CA asked. The
   other servers of the zone may need more than

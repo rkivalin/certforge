@@ -27,8 +27,9 @@ const URL: &str = "https://ca.test";
 
 /// A CA that takes every account and issues each certificate that it is asked
 /// for, unless it was told to refuse, once the challenges are set ready. It
-/// checks only those that it was told to check. It lists the authorizations of
-/// an order from the last name to the first.
+/// checks only those that it was told to check, and fails those that it was
+/// told to fail. It lists the authorizations of an order from the last name to
+/// the first.
 #[derive(Clone, Default)]
 pub struct TestCa(Arc<Mutex<Inner>>);
 
@@ -43,6 +44,12 @@ struct Inner {
     statuses: HashMap<String, &'static str>,
     /// Where to check the challenges, by their type.
     checked: HashMap<String, SocketAddr>,
+    /// The error of the challenges that fail, by the name that they are for.
+    failing: HashMap<String, Value>,
+    /// The error of the orders that have a challenge that fails, if any.
+    order_error: Option<Value>,
+    /// The error of the orders that are finalized, if they become invalid.
+    finalization: Option<Value>,
     accounts: usize,
     /// The URLs of the accounts that were deactivated, whose requests fail.
     deactivated: HashSet<String>,
@@ -51,12 +58,17 @@ struct Inner {
 
 struct Order {
     authorizations: Vec<Authorization>,
+    /// The error of the order itself, which is invalid when it has one, if
+    /// only null.
+    error: Option<Value>,
     certificate: Option<String>,
 }
 
 struct Authorization {
     name: String,
     status: &'static str,
+    /// The type of the challenge that failed, and its error.
+    failed: Option<(String, Value)>,
 }
 
 impl TestCa {
@@ -90,6 +102,25 @@ impl TestCa {
         checked.insert(challenge_type.to_owned(), address);
     }
 
+    /// Has the challenges for this name fail, of any type and unchecked, with
+    /// the problem `error`, or with none if it is null.
+    pub fn fail(&self, name: &str, error: Value) {
+        let failing = &mut self.0.lock().unwrap().failing;
+        failing.insert(name.to_owned(), error);
+    }
+
+    /// Has each order with a challenge that fails have the problem `error` of
+    /// its own, which at Pebble is that of the challenge.
+    pub fn fail_order(&self, error: Value) {
+        self.0.lock().unwrap().order_error = Some(error);
+    }
+
+    /// Has each order become invalid when it is finalized, with the problem
+    /// `error`, or with none if it is null.
+    pub fn fail_finalization(&self, error: Value) {
+        self.0.lock().unwrap().finalization = Some(error);
+    }
+
     /// How many requests were sent, whether or not they got an answer.
     pub fn requests(&self) -> usize {
         self.0.lock().unwrap().requests
@@ -119,16 +150,18 @@ impl TestCa {
             panic!("the CA has no {challenge}");
         };
         let (order, which): (usize, usize) = (order.parse().unwrap(), which.parse().unwrap());
-        let (name, address) = {
+        let (name, address, failing) = {
             let inner = self.0.lock().unwrap();
             let name = inner.orders[order].authorizations[which].name.clone();
             assert_eq!(
                 inner.orders[order].authorizations[which].status, "pending",
                 "the challenge of {name} is set ready again"
             );
-            (name, inner.checked.get(challenge_type).copied())
+            let failing = inner.failing.get(&name).cloned();
+            (name, inner.checked.get(challenge_type).copied(), failing)
         };
         let passed = match (address, challenge_type) {
+            _ if failing.is_some() => false,
             (None, _) => true,
             (Some(address), "http-01") => serves(address, &name, &token(order, which)).await,
             (Some(address), "tls-alpn-01") => handshake(address, Some(&name), &[b"acme-tls/1"])
@@ -136,8 +169,22 @@ impl TestCa {
                 .is_ok(),
             (Some(_), other) => panic!("the CA can't check {other}"),
         };
-        self.0.lock().unwrap().orders[order].authorizations[which].status =
-            if passed { "valid" } else { "invalid" };
+        let inner = &mut *self.0.lock().unwrap();
+        let order = &mut inner.orders[order];
+        let authorization = &mut order.authorizations[which];
+        if passed {
+            authorization.status = "valid";
+            return;
+        }
+        let error = failing.unwrap_or_else(|| {
+            json!({
+                "type": "urn:ietf:params:acme:error:unauthorized",
+                "detail": format!("no valid answer from {name}"),
+            })
+        });
+        order.error = inner.order_error.clone();
+        authorization.status = "invalid";
+        authorization.failed = Some((challenge_type.to_owned(), error));
     }
 
     fn answer(&self, path: &str, payload: &Value) -> Response<String> {
@@ -184,9 +231,11 @@ impl TestCa {
                 let authorizations = names.into_iter().map(|name| Authorization {
                     status: inner.statuses.get(&name).copied().unwrap_or("pending"),
                     name,
+                    failed: None,
                 });
                 inner.orders.push(Order {
                     authorizations: authorizations.collect(),
+                    error: None,
                     certificate: None,
                 });
                 let number = inner.orders.len() - 1;
@@ -198,16 +247,26 @@ impl TestCa {
             "order" => inner.orders[number].state(number),
             "authorization" => {
                 let which: usize = parts.next().unwrap().parse().unwrap();
-                let Authorization { name, status } = &inner.orders[number].authorizations[which];
+                let Authorization {
+                    name,
+                    status,
+                    failed,
+                } = &inner.orders[number].authorizations[which];
                 let wildcard = name.strip_prefix("*.");
                 let (kind, types) = match name.parse::<IpAddr>() {
                     Ok(_) => ("ip", &["http-01", "tls-alpn-01"][..]),
                     Err(_) if wildcard.is_some() => ("dns", &["dns-01"][..]),
                     Err(_) => ("dns", &["dns-01", "http-01", "tls-alpn-01"][..]),
                 };
-                let challenges = types
-                    .iter()
-                    .map(|each| challenge(number, which, each, status));
+                let challenges = types.iter().map(|&each| match failed {
+                    Some((tried, error)) if tried == each => {
+                        challenge(number, which, each, "invalid", error)
+                    }
+                    _ if *status == "valid" => {
+                        challenge(number, which, each, "valid", &Value::Null)
+                    }
+                    _ => challenge(number, which, each, "pending", &Value::Null),
+                });
                 let mut authorization = json!({
                     "status": status,
                     "identifier": { "type": kind, "value": wildcard.unwrap_or(name) },
@@ -220,13 +279,17 @@ impl TestCa {
             }
             "challenge" => {
                 let which = parts.next().unwrap().parse().unwrap();
-                challenge(number, which, parts.next().unwrap(), "processing")
+                let challenge_type = parts.next().unwrap();
+                challenge(number, which, challenge_type, "processing", &Value::Null)
             }
             "finalize" => {
                 let csr = URL_SAFE_NO_PAD.decode(payload["csr"].as_str().unwrap());
                 let order = &mut inner.orders[number];
                 assert_eq!(order.status(), "ready", "the order is finalized too early");
-                order.certificate = Some(issue(&order.names(), &csr.unwrap()));
+                match &inner.finalization {
+                    Some(error) => order.error = Some(error.clone()),
+                    None => order.certificate = Some(issue(&order.names(), &csr.unwrap())),
+                }
                 order.state(number)
             }
             "certificate" => {
@@ -243,17 +306,20 @@ fn token(order: usize, which: usize) -> String {
     format!("token-{order}-{which}")
 }
 
-/// A challenge of an authorization that has `status`.
-fn challenge(order: usize, which: usize, challenge_type: &str, status: &str) -> Value {
-    let status = match status {
-        "valid" | "invalid" | "processing" => status,
-        _ => "pending",
-    };
+/// A challenge of an authorization. `error` is null for one that didn't fail.
+fn challenge(
+    order: usize,
+    which: usize,
+    challenge_type: &str,
+    status: &str,
+    error: &Value,
+) -> Value {
     json!({
         "type": challenge_type,
         "url": format!("{URL}/challenge/{order}/{which}/{challenge_type}"),
         "token": token(order, which),
         "status": status,
+        "error": error,
     })
 }
 
@@ -283,7 +349,9 @@ impl Order {
 
     fn status(&self) -> &'static str {
         let mut statuses = self.authorizations.iter().map(|each| each.status);
-        if self.certificate.is_some() {
+        if self.error.is_some() {
+            "invalid"
+        } else if self.certificate.is_some() {
             "valid"
         } else if statuses.clone().all(|status| status == "valid") {
             "ready"
@@ -301,6 +369,7 @@ impl Order {
             .collect();
         json!({
             "status": self.status(),
+            "error": self.error,
             "authorizations": authorizations,
             "finalize": format!("{URL}/finalize/{number}"),
             "certificate": format!("{URL}/certificate/{number}"),

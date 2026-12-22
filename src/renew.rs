@@ -739,6 +739,7 @@ mod tests {
     use std::time::SystemTime;
 
     use hickory_proto::op::{Message, UpdateMessage};
+    use serde_json::{Value, json};
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
 
@@ -1289,8 +1290,109 @@ pre_publish = true
         // Nothing listens there.
         ca.check("http-01", free_address(30));
         let (error, journal) = record(&ca, &config, directory, &[]).await;
-        assert_eq!(error.as_deref(), Some("ACME error: order became invalid"));
+        let expected = "ACME error: the CA refused \
+             the http-01 challenge for two.example.com: no valid answer from two.example.com \
+             (urn:ietf:params:acme:error:unauthorized); \
+             the http-01 challenge for one.example.com: no valid answer from one.example.com \
+             (urn:ietf:params:acme:error:unauthorized)";
+        assert_eq!(error.as_deref(), Some(expected));
         assert_eq!(journal, both);
+    }
+
+    #[tokio::test]
+    async fn says_why_the_ca_refused_a_challenge() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let table = MAIL.replace("mail.example.com", "*.example.com");
+        let table = format!("{ALL_SOLVERS}{table}solver = \"dns\"\n");
+        let config = config(directory, &table);
+        let ca = TestCa::default();
+        let kind = "urn:ietf:params:acme:error:unauthorized";
+        let detail = "Incorrect TXT record \"abc\" found at _acme-challenge.example.com";
+        let cases = [
+            (
+                json!({ "type": kind, "detail": detail }),
+                "the dns-01 challenge for *.example.com: \
+                 Incorrect TXT record \"abc\" found at _acme-challenge.example.com \
+                 (urn:ietf:params:acme:error:unauthorized)",
+            ),
+            (
+                json!({ "type": kind }),
+                "the dns-01 challenge for *.example.com: \
+                 urn:ietf:params:acme:error:unauthorized",
+            ),
+            (
+                json!({ "detail": detail }),
+                "the dns-01 challenge for *.example.com: \
+                 Incorrect TXT record \"abc\" found at _acme-challenge.example.com",
+            ),
+            (
+                json!({}),
+                "the dns-01 challenge for *.example.com: no reason given",
+            ),
+            (
+                Value::Null,
+                "the challenge for *.example.com: no reason given",
+            ),
+        ];
+        for (problem, expected) in cases {
+            ca.fail("*.example.com", problem.clone());
+            let (error, journal) = record(&ca, &config, directory, &[]).await;
+            let expected = format!("ACME error: the CA refused {expected}");
+            assert_eq!(error, Some(expected), "{problem}");
+            let cleaned = ["dns presents *.example.com", "dns cleans up *.example.com"];
+            assert_eq!(journal, cleaned, "{problem}");
+        }
+    }
+
+    #[tokio::test]
+    async fn gives_the_reason_of_an_order_unless_a_challenge_has_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let config = config(directory, &two_names(""));
+        let ca = TestCa::default();
+        ca.fail("one.example.com", json!({ "detail": "it is down" }));
+        ca.fail("two.example.com", json!({ "detail": "it is slow" }));
+        let challenges = "ACME error: the CA refused \
+             the http-01 challenge for two.example.com: it is slow; \
+             the http-01 challenge for one.example.com: it is down";
+        let cases = [
+            ("it is slow", ""),
+            ("it is down", ""),
+            ("no more today", "; the order: no more today"),
+        ];
+        for (detail, order) in cases {
+            ca.fail_order(json!({ "detail": detail }));
+            let (error, _) = record(&ca, &config, directory, &[]).await;
+            assert_eq!(error, Some(format!("{challenges}{order}")), "{detail}");
+        }
+    }
+
+    #[tokio::test]
+    async fn says_why_the_ca_refused_an_order_that_it_was_to_finalize() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let config = config(directory, MAIL);
+        let ca = TestCa::default();
+        let caa = json!({
+            "type": "urn:ietf:params:acme:error:caa",
+            "detail": "CAA record for mail.example.com prevents issuance",
+        });
+        let cases = [
+            (
+                caa,
+                "ACME error: the CA refused the order: \
+                 CAA record for mail.example.com prevents issuance \
+                 (urn:ietf:params:acme:error:caa)",
+            ),
+            (Value::Null, "ACME error: order became invalid"),
+        ];
+        for (problem, expected) in cases {
+            ca.fail_finalization(problem.clone());
+            let (error, _) = record(&ca, &config, directory, &[]).await;
+            assert_eq!(error.as_deref(), Some(expected), "{problem}");
+            assert!(!directory.join("mail.pem").exists(), "{problem}");
+        }
     }
 
     #[tokio::test]

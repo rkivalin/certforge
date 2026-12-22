@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use instant_acme::{
     Account, AccountBuilder, AccountCredentials, AuthorizationStatus, ChallengeType, Identifier,
-    NewAccount, NewOrder, Order, OrderStatus,
+    NewAccount, NewOrder, Order, OrderStatus, Problem,
 };
 
 use crate::certs::canonical;
@@ -79,6 +79,91 @@ fn domain_index(identifier: &str, domains: &[(&str, ChallengeType)]) -> Result<u
                     .into(),
             ))
         })
+}
+
+/// The name that ACME has for a type of challenge.
+fn type_name(challenge_type: &ChallengeType) -> &str {
+    match challenge_type {
+        ChallengeType::Dns01 => "dns-01",
+        ChallengeType::Http01 => "http-01",
+        ChallengeType::TlsAlpn01 => "tls-alpn-01",
+        ChallengeType::DeviceAttest01 => "device-attest-01",
+        ChallengeType::Unknown(name) => name,
+        _ => "unknown",
+    }
+}
+
+/// What a CA says in a problem that isn't the answer to a request: its words,
+/// then the type, then the subproblems. What is empty counts as absent.
+fn reason(problem: &Problem) -> String {
+    let detail = problem.detail.as_deref().filter(|text| !text.is_empty());
+    let kind = problem.r#type.as_deref().filter(|text| !text.is_empty());
+    let reason = match (detail, kind) {
+        (Some(detail), Some(kind)) => format!("{detail} ({kind})"),
+        (Some(only), None) | (None, Some(only)) => only.to_owned(),
+        (None, None) => "no reason given".to_owned(),
+    };
+
+    let subproblems = problem.subproblems.iter().cloned().map(|mut subproblem| {
+        subproblem.detail.take_if(|text| text.is_empty());
+        subproblem.r#type.take_if(|text| text.is_empty());
+        let text = subproblem.to_string();
+        // instant-acme starts one that names no identifier with the colon.
+        text.strip_prefix(": ").unwrap_or(&text).trim().to_owned()
+    });
+    let subproblems: Vec<String> = subproblems.filter(|text| !text.is_empty()).collect();
+    if subproblems.is_empty() {
+        reason
+    } else {
+        format!("{reason}: {}", subproblems.join(", "))
+    }
+}
+
+/// The error of an order that became invalid, with the reason of each
+/// challenge that failed, and then the order's own unless it repeats one of
+/// them. The order has to be fresh from the CA: it keeps the authorizations
+/// that were read since it was last refreshed. One that can't be read is
+/// logged and left out.
+async fn invalid_order(order: &mut Order) -> Error {
+    let mut own = order.state().error.as_ref().map(reason);
+    let mut refused = Vec::new();
+    let mut auths = order.authorizations();
+    while let Some(auth) = auths.next().await {
+        let auth = match auth {
+            Ok(auth) => auth,
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to read an authorization of the invalid order");
+                continue;
+            }
+        };
+        if auth.status != AuthorizationStatus::Invalid {
+            continue;
+        }
+        let identifier = auth.identifier();
+        let failed: Vec<String> = auth
+            .challenges
+            .iter()
+            .filter_map(|challenge| {
+                let reason = reason(challenge.error.as_ref()?);
+                // Pebble gives the error of a challenge as that of the order too.
+                own.take_if(|own| *own == reason);
+                let name = type_name(&challenge.r#type);
+                Some(format!("the {name} challenge for {identifier}: {reason}"))
+            })
+            .collect();
+        if failed.is_empty() {
+            refused.push(format!("the challenge for {identifier}: no reason given"));
+        }
+        refused.extend(failed);
+    }
+    refused.extend(own.map(|reason| format!("the order: {reason}")));
+
+    let message = if refused.is_empty() {
+        "order became invalid".to_owned()
+    } else {
+        format!("the CA refused {}", refused.join("; "))
+    };
+    Error::Acme(instant_acme::Error::Other(message.into()))
 }
 
 impl AcmeClient {
@@ -292,11 +377,7 @@ impl AcmeClient {
                     retries -= 1;
                     tokio::time::sleep(Duration::from_secs(3)).await;
                 }
-                OrderStatus::Invalid => {
-                    return Err(Error::Acme(instant_acme::Error::Other(
-                        "order became invalid".into(),
-                    )));
-                }
+                OrderStatus::Invalid => return Err(invalid_order(order).await),
                 OrderStatus::Processing | OrderStatus::Valid => break,
             }
         }
@@ -327,6 +408,7 @@ impl AcmeClient {
                     retries -= 1;
                     tokio::time::sleep(Duration::from_secs(3)).await;
                 }
+                OrderStatus::Invalid => return Err(invalid_order(order).await),
                 status => {
                     return Err(Error::Acme(instant_acme::Error::Other(
                         format!("unexpected order status: {status:?}").into(),
@@ -350,7 +432,11 @@ impl AcmeClient {
 mod tests {
     use std::fs;
 
+    use serde_json::json;
+    use tokio::runtime::Builder;
+
     use super::*;
+    use crate::logging::tests::logged;
     use crate::test_ca::TestCa;
 
     fn config(settings: &str) -> AcmeConfig {
@@ -396,6 +482,114 @@ mod tests {
             "ACME error: the CA asks to validate *.example.com, \
              which isn't among the domains"
         );
+    }
+
+    #[test]
+    fn words_a_problem_with_what_it_has() {
+        let kind = "urn:ietf:params:acme:error:dns";
+        let subproblems = json!([
+            {
+                "type": kind,
+                "detail": "no such name",
+                "identifier": { "type": "dns", "value": "one.example.com" },
+            },
+            { "detail": "try again" },
+        ]);
+        let cases = [
+            (
+                json!({ "type": kind, "detail": "no TXT record" }),
+                "no TXT record (urn:ietf:params:acme:error:dns)",
+            ),
+            (json!({ "type": kind }), kind),
+            (json!({ "detail": "no TXT record" }), "no TXT record"),
+            (json!({}), "no reason given"),
+            (
+                json!({ "type": kind, "detail": "two failed", "subproblems": subproblems }),
+                "two failed (urn:ietf:params:acme:error:dns): \
+                 for \"one.example.com\": no such name (urn:ietf:params:acme:error:dns), \
+                 try again",
+            ),
+            (json!({ "type": "t", "detail": "" }), "t"),
+            (json!({ "type": "", "detail": "d" }), "d"),
+            (json!({ "type": "", "detail": "" }), "no reason given"),
+            (
+                json!({ "type": "t", "detail": "d", "subproblems": [{ "type": "u" }] }),
+                "d (t): (u)",
+            ),
+            (
+                json!({ "type": "t", "detail": "d", "subproblems": [{}, { "detail": "" }] }),
+                "d (t)",
+            ),
+            (
+                json!({ "detail": "d", "subproblems": [{}, { "type": "", "detail": "e" }] }),
+                "d: e",
+            ),
+        ];
+        for (problem, expected) in cases {
+            let parsed: Problem = serde_json::from_value(problem.clone()).unwrap();
+            assert_eq!(reason(&parsed), expected, "{problem}");
+        }
+    }
+
+    #[test]
+    fn calls_a_type_of_challenge_what_acme_does() {
+        for name in [
+            "dns-01",
+            "http-01",
+            "tls-alpn-01",
+            "device-attest-01",
+            "dns-account-01",
+        ] {
+            let parsed: ChallengeType = serde_json::from_value(json!(name)).unwrap();
+            assert_eq!(type_name(&parsed), name);
+        }
+    }
+
+    #[test]
+    fn says_that_an_order_is_invalid_when_the_reason_cant_be_read() {
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("account.key");
+        let config = config(&format!("account_key_path = {path:?}"));
+        let ca = TestCa::default();
+        let client = runtime.block_on(AcmeClient::new(&config, &|| ca.builder()));
+        let client = client.unwrap();
+        let names = ["one.example.com", "two.example.com"];
+        for name in names {
+            ca.fail(name, json!({ "detail": "no TXT record" }));
+        }
+
+        // The CA lists the authorization of the second name first.
+        let expected = [
+            "ACME error: the CA refused \
+             the dns-01 challenge for two.example.com: no TXT record; \
+             the dns-01 challenge for one.example.com: no TXT record",
+            "ACME error: the CA refused \
+             the dns-01 challenge for one.example.com: no TXT record",
+            "ACME error: order became invalid",
+        ];
+        for (unanswered, expected) in expected.into_iter().enumerate() {
+            let domains = names.map(str::to_owned);
+            let types = names.map(|name| (name, ChallengeType::Dns01));
+            let order = runtime.block_on(async {
+                let mut order = client.create_order(&domains, None).await?;
+                AcmeClient::set_challenges_ready(&mut order, &types).await?;
+                order.refresh().await?;
+                Ok::<_, Error>(order)
+            });
+            let mut order = order.unwrap();
+
+            ca.go_down_for(unanswered);
+            let mut error = String::new();
+            let log = logged(|| {
+                error = runtime.block_on(invalid_order(&mut order)).to_string();
+            });
+            assert_eq!(error, expected, "{unanswered} get no answer");
+            let warning = "<4>certforge::acme: \
+                 failed to read an authorization of the invalid order \
+                 error=missing data: the network is down\n";
+            assert_eq!(log, warning.repeat(unanswered), "one for each");
+        }
     }
 
     /// Fails unless the account of `config` doesn't load, for a reason that

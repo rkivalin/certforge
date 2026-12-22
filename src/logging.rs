@@ -122,7 +122,7 @@ where
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::os::unix::net::UnixStream;
     use std::sync::{Arc, Mutex};
 
@@ -141,7 +141,8 @@ mod tests {
         }
     }
 
-    fn logged(log: impl FnOnce()) -> String {
+    /// What `log` logs on this thread, at any level, as the journal gets it.
+    pub fn logged(log: impl FnOnce()) -> String {
         let output = Output::default();
         let writer = output.clone();
         let subscriber = tracing_subscriber::fmt()
