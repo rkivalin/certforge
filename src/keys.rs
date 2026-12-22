@@ -44,14 +44,27 @@ impl CertKeyPair {
         })
     }
 
-    /// Load a key pair from a credential or file path.
+    /// Load a key pair from a credential or file path, of `key_type` or of
+    /// another type that certforge can use.
+    ///
+    /// Fails with [`Error::CredentialNotFound`] only when there is no such
+    /// file.
     pub async fn load(
         credential: Option<&Path>,
         path: Option<&Path>,
         key_type: &KeyType,
     ) -> Result<Self> {
-        let pem_or_der = credentials::load_secret(credential, path).await?;
-        Self::from_pem_or_der(&pem_or_der, key_type)
+        const WHAT: &str = "private key";
+        let pem_or_der = credentials::load_secret(WHAT, credential, path).await?;
+        Self::from_pem_or_der(&pem_or_der, key_type).or_else(|e| {
+            [KeyType::EcdsaP256, KeyType::EcdsaP384]
+                .iter()
+                .find_map(|other| Self::from_pem_or_der(&pem_or_der, other).ok())
+                .ok_or_else(|| {
+                    let path = credential.or(path).unwrap_or(Path::new(""));
+                    credentials::load_error(WHAT, path, e)
+                })
+        })
     }
 
     /// Parse a key from PEM or raw DER bytes.

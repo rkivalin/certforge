@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::fmt::Display;
 use std::path::Path;
 
-use instant_acme::ChallengeType;
+use instant_acme::{Account, ChallengeType};
 
-use crate::acme::AcmeClient;
+use crate::acme::{AcmeClient, Builder};
 use crate::certs::CertInfo;
 use crate::config::{CertificateConfig, Config, DaneSelector, SolverConfig};
 use crate::credentials;
@@ -12,7 +12,7 @@ use crate::dane;
 use crate::dns::tsig;
 use crate::dns::update::DnsUpdater;
 use crate::error::{Error, Result};
-use crate::files::{self, Attributes, Committed, Staged};
+use crate::files::{self, Attributes, Committed, Existing, Staged};
 use crate::hooks;
 use crate::keys::CertKeyPair;
 use crate::permissions::{self, KEY_MODE};
@@ -80,6 +80,26 @@ pub async fn run(
     force: bool,
     dry_run: bool,
 ) -> Result<()> {
+    run_at(
+        &Account::builder,
+        config,
+        state_dir,
+        name_filter,
+        force,
+        dry_run,
+    )
+    .await
+}
+
+/// [`run`], at the CA that `builder` connects to.
+async fn run_at(
+    builder: Builder<'_>,
+    config: &Config,
+    state_dir: &Path,
+    name_filter: Option<&str>,
+    force: bool,
+    dry_run: bool,
+) -> Result<()> {
     let mut state = State::load(state_dir)?;
     let mut state_dirty = false;
     let mut pending_hooks: Vec<String> = Vec::new();
@@ -96,7 +116,7 @@ pub async fn run(
         }
     }
 
-    let acme = AcmeClient::new(&config.acme).await?;
+    let acme = AcmeClient::new(&config.acme, builder).await?;
 
     for cert_config in &config.certificates {
         if let Some(filter) = name_filter
@@ -288,10 +308,12 @@ async fn renew_certificate(
 
     let cert_pem = order_result?;
 
-    let key = if key_result.needs_save {
-        Some(stage_key(&key_result.key, cert_config, &key_attributes).await?)
-    } else {
-        None
+    let key = match key_result.save {
+        Some(existing) => {
+            let key = stage_key(&key_result.key, cert_config, &key_attributes).await?;
+            Some((key, existing))
+        }
+        None => None,
     };
     let cert = Staged::new(
         &cert_config.cert_path,
@@ -342,8 +364,9 @@ async fn renew_certificate(
 /// Key determination result.
 struct KeyResult {
     key: CertKeyPair,
-    /// Whether the key is new (generated or rotated) and needs to be saved.
-    needs_save: bool,
+    /// Whether the key is new (generated or rotated) and needs to be saved,
+    /// and what becomes of a key that is there.
+    save: Option<Existing>,
 }
 
 /// Determine the key pair for a certificate, handling key rotation and pre-publication.
@@ -368,7 +391,7 @@ async fn determine_key(
     if published && let Some(key) = pending_key {
         return Ok(Some(KeyResult {
             key,
-            needs_save: true,
+            save: Some(Existing::Replace),
         }));
     }
 
@@ -429,7 +452,7 @@ async fn determine_key(
 
         return Ok(Some(KeyResult {
             key: new_key,
-            needs_save: true,
+            save: Some(Existing::Replace),
         }));
     }
 
@@ -441,18 +464,22 @@ async fn determine_key(
     )
     .await
     {
-        Ok(key) => Ok(Some(KeyResult {
-            key,
-            needs_save: false,
-        })),
-        Err(_) => {
-            tracing::info!(name = %cert_config.name, "generating new key pair");
-            let key = CertKeyPair::generate(&cert_config.key_type)?;
+        Ok(key) if key.key_type == cert_config.key_type => Ok(Some(KeyResult { key, save: None })),
+        Ok(key) => {
+            tracing::info!(name = %cert_config.name, from = %key.key_type, to = %cert_config.key_type, "key_type changed, generating new key pair");
             Ok(Some(KeyResult {
-                key,
-                needs_save: true,
+                key: CertKeyPair::generate(&cert_config.key_type)?,
+                save: Some(Existing::Replace),
             }))
         }
+        Err(Error::CredentialNotFound { .. }) => {
+            tracing::info!(name = %cert_config.name, "generating new key pair");
+            Ok(Some(KeyResult {
+                key: CertKeyPair::generate(&cert_config.key_type)?,
+                save: Some(Existing::Refuse),
+            }))
+        }
+        Err(e) => Err(e),
     }
 }
 
@@ -507,12 +534,16 @@ async fn stage_key(
 /// certificate, which is mostly still due, so that the next run mends the
 /// pair. The other way around, nothing would be due for weeks, and the key of
 /// the new certificate would be lost.
-fn put_in_place(key: Option<Staged>, cert: Staged, cert_config: &CertificateConfig) -> Result<()> {
+fn put_in_place(
+    key: Option<(Staged, Existing)>,
+    cert: Staged,
+    cert_config: &CertificateConfig,
+) -> Result<()> {
     let key = key
-        .map(Staged::commit)
+        .map(|(key, existing)| key.commit(existing))
         .transpose()
         .map_err(|e| key_write_error(cert_config, e))?;
-    let cert = match cert.commit() {
+    let cert = match cert.commit(Existing::Replace) {
         Ok(cert) => cert,
         Err(e) => {
             if let Some(Err(e)) = key.map(Committed::undo) {
@@ -598,6 +629,8 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+    use crate::config::KeyType;
+    use crate::test_ca::TestCa;
 
     /// Takes one update as a DNS server that fails before it answers, and
     /// returns the data of the record that the update adds.
@@ -726,7 +759,7 @@ pre_publish = true
                 .await
                 .unwrap()
                 .expect("the renewal is deferred");
-            assert!(result.needs_save);
+            assert_eq!(result.save, Some(Existing::Replace));
             assert_eq!(result.key.to_pem().as_bytes(), dir.pending_key());
         }
 
@@ -750,8 +783,7 @@ pre_publish = true
                 .await
                 .is_err()
         );
-        CertKeyPair::from_pem_or_der(&dir.pending_key(), &crate::config::KeyType::EcdsaP384)
-            .unwrap();
+        CertKeyPair::from_pem_or_der(&dir.pending_key(), &KeyType::EcdsaP384).unwrap();
         let state = State::load(&dir.0).unwrap();
         assert_eq!(state.pending_rotations["mail"].published_at, None);
     }
@@ -798,7 +830,8 @@ pre_publish = true
             let staged_cert = Staged::new(&cert_path, b"new", &attributes).unwrap();
             // A directory can't be replaced by a file, so the second rename fails.
             fs::create_dir(&cert_path).unwrap();
-            let error = put_in_place(Some(staged_key), staged_cert, &config).unwrap_err();
+            let error = put_in_place(Some((staged_key, Existing::Replace)), staged_cert, &config)
+                .unwrap_err();
             assert!(
                 error
                     .to_string()
@@ -817,8 +850,178 @@ pre_publish = true
 
         let staged_key = stage_key(&key, &config, &attributes).await.unwrap();
         let staged_cert = Staged::new(&cert_path, b"new", &attributes).unwrap();
-        put_in_place(Some(staged_key), staged_cert, &config).unwrap();
+        put_in_place(Some((staged_key, Existing::Replace)), staged_cert, &config).unwrap();
         assert_eq!(fs::read_to_string(&key_path).unwrap(), key.to_pem());
         assert_eq!(fs::read_to_string(&cert_path).unwrap(), "new");
+    }
+
+    /// A configuration whose files are in `directory`, at the CA of the tests,
+    /// with `certificates` after a solver `web` that it starts with.
+    fn config(directory: &Path, certificates: &str) -> Config {
+        let text = format!(
+            "default_solver = \"web\"\n\
+             [acme]\n\
+             directory_url = \"{}\"\n\
+             account_key_path = \"DIR/account.key\"\n\
+             contact = [\"mailto:admin@example.com\"]\n\
+             [solver.web]\n\
+             type = \"http-01\"\n\
+             webroot = \"DIR/webroot\"\n\
+             {certificates}",
+            TestCa::directory_url()
+        );
+        toml::from_str(&text.replace("DIR", directory.to_str().unwrap())).unwrap()
+    }
+
+    const MAIL: &str = "[[certificate]]\n\
+         name = \"mail\"\n\
+         domains = [\"mail.example.com\"]\n\
+         key_path = \"DIR/mail.key\"\n\
+         cert_path = \"DIR/mail.pem\"\n";
+
+    fn spki_of_key(path: &Path) -> Vec<u8> {
+        let key = fs::read(path).unwrap();
+        let key = CertKeyPair::from_pem_or_der(&key, &KeyType::EcdsaP256)
+            .or_else(|_| CertKeyPair::from_pem_or_der(&key, &KeyType::EcdsaP384));
+        key.unwrap().spki_der().unwrap()
+    }
+
+    fn spki_of_cert(path: &Path) -> Vec<u8> {
+        CertInfo::load(path).unwrap().spki_der
+    }
+
+    /// Runs `issue --name mail` at `ca`.
+    async fn issue(ca: &TestCa, config: &Config, directory: &Path) {
+        let state = directory.join("state");
+        run_at(&|| ca.builder(), config, &state, Some("mail"), true, false)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn makes_a_key_once_and_another_when_its_type_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let (key, cert) = (
+            directory.path().join("mail.key"),
+            directory.path().join("mail.pem"),
+        );
+        let ca = TestCa::default();
+        issue(&ca, &config(directory.path(), MAIL), directory.path()).await;
+        let first = fs::read(&key).unwrap();
+        assert_eq!(spki_of_key(&key), spki_of_cert(&cert));
+
+        issue(&ca, &config(directory.path(), MAIL), directory.path()).await;
+        assert_eq!(fs::read(&key).unwrap(), first);
+        assert_eq!(ca.orders().len(), 2);
+
+        let changed = format!("{MAIL}key_type = \"ecdsa-p384\"\n");
+        issue(&ca, &config(directory.path(), &changed), directory.path()).await;
+        assert_ne!(fs::read(&key).unwrap(), first);
+        assert_eq!(spki_of_key(&key), spki_of_cert(&cert));
+    }
+
+    #[tokio::test]
+    async fn keeps_a_key_that_doesnt_load() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mail.key");
+        let plain = config(directory.path(), MAIL);
+        let encrypted = config(
+            directory.path(),
+            &MAIL.replace("key_path", "key_credential"),
+        );
+        let mut state = State::default();
+        let mut assert_kept = async |config: &Config, cause: &str| {
+            let before = fs::read(&path).ok();
+            let certificate = &config.certificates[0];
+            let key = determine_key(config, certificate, &mut state, directory.path(), false);
+            let Err(error) = key.await else {
+                panic!("a key that doesn't load for {cause:?} was replaced");
+            };
+            let error = error.to_string();
+            let start = format!("failed to load the private key from {}: ", path.display());
+            assert!(
+                error.starts_with(&start) && error.contains(cause),
+                "the error names the file and {cause:?}: {error}"
+            );
+            assert_eq!(fs::read(&path).ok(), before, "the file is as it was");
+        };
+
+        for contents in ["", "-----BEGIN PRIVATE KEY-----\nMIGH", "not a key"] {
+            fs::write(&path, contents).unwrap();
+            assert_kept(&plain, "invalid ECDSA P-256 key").await;
+        }
+        assert_kept(&encrypted, "systemd-creds decrypt failed").await;
+        // A directory can't be read, not even by root.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert_kept(&plain, "directory").await;
+        assert_kept(&encrypted, "directory").await;
+    }
+
+    #[tokio::test]
+    async fn keeps_a_rotation_until_its_key_and_certificate_are_written() {
+        let directory = tempfile::tempdir().unwrap();
+        let state_dir = directory.path().join("state");
+        let pending = state_dir.join("pending/mail.key");
+        let config = config(directory.path(), MAIL);
+        let cert_path = &config.certificates[0].cert_path;
+        let new = CertKeyPair::generate(&KeyType::EcdsaP256).unwrap();
+        files::write(
+            &pending,
+            new.to_pem().as_bytes(),
+            &Attributes::mode(KEY_MODE),
+        )
+        .unwrap();
+        let mut state = State::default();
+        let rotation = PendingRotation {
+            pending_key_path: pending.clone(),
+            published_at: Some(chrono::Utc::now()),
+            old_ttl: 0,
+        };
+        state.pending_rotations.insert("mail".to_owned(), rotation);
+        state.save(&state_dir).unwrap();
+        let ca = TestCa::default();
+
+        // A directory can't be replaced by a file.
+        fs::create_dir(cert_path).unwrap();
+        let _ = run_at(
+            &|| ca.builder(),
+            &config,
+            &state_dir,
+            Some("mail"),
+            true,
+            false,
+        )
+        .await;
+        assert_eq!(ca.orders().len(), 1);
+        let state = State::load(&state_dir).unwrap();
+        assert!(state.pending_rotations.contains_key("mail"));
+        assert_eq!(fs::read_to_string(&pending).unwrap(), new.to_pem());
+
+        fs::remove_dir(cert_path).unwrap();
+        issue(&ca, &config, directory.path()).await;
+        assert_eq!(spki_of_cert(cert_path), new.spki_der().unwrap());
+        let state = State::load(&state_dir).unwrap();
+        assert!(state.pending_rotations.is_empty());
+        assert!(!pending.exists());
+    }
+
+    #[tokio::test]
+    async fn starts_a_rotation_over_when_its_key_doesnt_load() {
+        let dir = TestDir::new("broken-key");
+        let config = dir.config("ecdsa-p256", 0);
+        let pending = dir.0.join("pending/mail.key");
+        assert!(dir.determine_key(&config).await.is_err());
+        for contents in [Some("not a key"), None] {
+            dir.set_published();
+            match contents {
+                Some(contents) => fs::write(&pending, contents).unwrap(),
+                None => fs::remove_file(&pending).unwrap(),
+            }
+            assert!(dir.determine_key(&config).await.is_err());
+            CertKeyPair::from_pem_or_der(&dir.pending_key(), &KeyType::EcdsaP256).unwrap();
+            let state = State::load(&dir.0).unwrap();
+            assert_eq!(state.pending_rotations["mail"].published_at, None);
+        }
     }
 }

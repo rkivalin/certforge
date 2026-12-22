@@ -5,41 +5,67 @@ use crate::error::{Error, Result};
 use crate::files::{Attributes, Staged};
 use crate::permissions::KEY_MODE;
 
-/// Load a secret from either a systemd encrypted credential file or a plain file.
+/// The program that encrypts and decrypts credentials. In the tests, it is one
+/// that fails, whatever its arguments are.
+const SYSTEMD_CREDS: &str = if cfg!(test) { "false" } else { "systemd-creds" };
+
+/// Load a secret from either a systemd encrypted credential file or a plain
+/// file. `what` names it in errors, as in "private key".
 ///
 /// If `credential` is set, decrypts it at runtime via `systemd-creds decrypt`.
 /// If only `path` is set, reads the file directly.
-pub async fn load_secret(credential: Option<&Path>, path: Option<&Path>) -> Result<Vec<u8>> {
-    if let Some(cred_path) = credential {
-        decrypt_credential(cred_path).await
-    } else if let Some(file_path) = path {
-        std::fs::read(file_path).map_err(|_| Error::CredentialNotFound {
+///
+/// Fails with [`Error::CredentialNotFound`] only when there is no such file,
+/// and with [`Error::Load`] when there is one that can't be read or decrypted.
+pub async fn load_secret(
+    what: &'static str,
+    credential: Option<&Path>,
+    path: Option<&Path>,
+) -> Result<Vec<u8>> {
+    let Some(file_path) = credential.or(path) else {
+        return Err(Error::Config(
+            "neither credential nor path configured".into(),
+        ));
+    };
+    let contents = std::fs::read(file_path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => Error::CredentialNotFound {
             name: file_path.display().to_string(),
             path: file_path.to_path_buf(),
-        })
-    } else {
-        Err(Error::Config(
-            "neither credential nor path configured".into(),
-        ))
+        },
+        _ => load_error(what, file_path, e),
+    })?;
+    if credential.is_none() {
+        return Ok(contents);
+    }
+    decrypt_credential(file_path)
+        .await
+        .map_err(|cause| load_error(what, file_path, cause))
+}
+
+/// The error for a file that is there but holds nothing that certforge can
+/// use, for the reason `cause`.
+pub fn load_error(what: &'static str, path: &Path, cause: impl std::fmt::Display) -> Error {
+    Error::Load {
+        what,
+        path: path.to_path_buf(),
+        cause: cause.to_string().trim_end().to_owned(),
     }
 }
 
-/// Decrypt an encrypted credential file using `systemd-creds decrypt`.
-async fn decrypt_credential(path: &Path) -> Result<Vec<u8>> {
-    let output = Command::new("systemd-creds")
+/// Decrypts an encrypted credential file with `systemd-creds decrypt`, and
+/// returns why it can't.
+async fn decrypt_credential(path: &Path) -> std::result::Result<Vec<u8>, String> {
+    let output = Command::new(SYSTEMD_CREDS)
         .arg("decrypt")
         .arg(path)
         .arg("-")
         .output()
         .await
-        .map_err(|e| Error::SystemdCreds(format!("failed to run systemd-creds: {e}")))?;
+        .map_err(|e| format!("failed to run systemd-creds: {e}"))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::SystemdCreds(format!(
-            "systemd-creds decrypt {} failed: {stderr}",
-            path.display()
-        )));
+        return Err(format!("systemd-creds decrypt failed: {stderr}"));
     }
 
     Ok(output.stdout)
@@ -79,7 +105,7 @@ async fn encrypt_credential(data: &[u8], path: &Path) -> Result<Vec<u8>> {
     let mut name = std::ffi::OsString::from("--name=");
     name.push(path.file_name().unwrap_or_default());
 
-    let mut child = Command::new("systemd-creds")
+    let mut child = Command::new(SYSTEMD_CREDS)
         .arg("encrypt")
         .arg(name)
         .arg("-")

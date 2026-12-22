@@ -20,6 +20,13 @@ pub enum Error {
     #[error("credential {name} not found at {path}")]
     CredentialNotFound { name: String, path: PathBuf },
 
+    #[error("failed to load the {what} from {path}: {cause}")]
+    Load {
+        what: &'static str,
+        path: PathBuf,
+        cause: String,
+    },
+
     #[error("systemd-creds failed: {0}")]
     SystemdCreds(String),
 

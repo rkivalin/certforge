@@ -249,8 +249,9 @@ Back up `/etc/certforge`: the configuration, the account, the TSIG secret
 and the keys. A certificate can be issued anew, but a lost key is replaced
 by a new one, which changes the TLSA records of DANE at the next renewal
 without pre-publication. A lost account file is replaced by a new account
-at the next run. So is, for now, a file of either that exists but doesn't
-load ([Known problems](troubleshooting.md#known-problems)).
+at the next run. A file of either that exists but doesn't load is replaced
+by nothing: certforge stops, and says why ([An account or a key that doesn't
+load](troubleshooting.md#an-account-or-a-key-that-doesnt-load)).
 
 Credentials in `/etc/credstore.encrypted` can be read on their host only,
 so a copy of them restores nothing on another machine. Keep a plain copy

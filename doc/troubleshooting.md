@@ -75,8 +75,8 @@ printed by `issue`.
 | `… server is not authoritative for this zone (NOTAUTH)` | The server isn't the primary of the zone that certforge sent the update to: check [`server`](configuration.md#dnsnameserver) and [`zone`](configuration.md#dnsnamezone). |
 | `DNS update failed: failed to resolve DNS server …` | The name of the server doesn't resolve. |
 | `DNS update failed: TCP connection failed: …`, `… request timed out` | The server doesn't answer on TCP at its [`port`](configuration.md#dnsnameport). |
-| `credential … not found at …` | A file of a TSIG secret is missing or can't be read. A missing account or key file is no error: certforge makes a new one. |
-| `systemd-creds failed: systemd-creds decrypt … failed: …` | A credential can't be decrypted: it was encrypted on another host, or under another file name ([Encrypted credentials](production.md#encrypted-credentials)). |
+| `credential … not found at …` | The file of a TSIG secret is missing. A missing account or key file is no error: certforge makes a new one. |
+| `failed to load the ACME account from …`, `… the private key from …`, `… the TSIG key from …` | The file is there, but can't be read, decrypted or used, for the reason that follows ([An account or a key that doesn't load](#an-account-or-a-key-that-doesnt-load)). |
 | `config error: user '…' not found`, `… group '…' not found` | A user or a group of [`key_owner`](configuration.md#certificatekey_owner) and its siblings that the system doesn't have. Nothing is ordered or written: fix the name, and the next run renews the certificate. |
 | `certificate error: failed to write certificate to …`, `key error: failed to write key to …` | The path can't be written, as under `/home`, which the service can't reach ([The user it runs as](production.md#the-user-it-runs-as)), or on a full disk. The certificate and the key are as they were. `Device or resource busy` is a file that is a mount of its own: mount its directory instead ([How the files are written](production.md#how-the-files-are-written)). |
 
@@ -96,6 +96,45 @@ When a challenge fails, look at the challenge:
   every address of the name. The causes are those of HTTP-01, or a proxy on
   port 443 that answers the connection itself rather than pass it on
   ([TLS-ALPN-01](challenges.md#tls-alpn-01)).
+
+## An account or a key that doesn't load
+
+certforge makes a new account or a new key only when there is no file of
+one. When there is a file that it can't use, it leaves it as it is and
+stops: the whole run for the account, printed as the `Error:` that ends it,
+and the certificate for a key, logged as `certificate renewal failed`. The
+message names the file and, after it, the cause:
+
+| The cause | What it means |
+| --------- | ------------- |
+| `systemd-creds decrypt failed: …` | The credential can't be decrypted: it was encrypted on another host, or under another file name, or the TPM2 chip that it needs doesn't answer ([Encrypted credentials](production.md#encrypted-credentials)). |
+| `ACME error: …` | The directory of the CA that the account belongs to can't be fetched: the network, or the CA. The file is fine, and the next run tries again. |
+| `key error: invalid ECDSA P-256 key: …` | The file isn't a private key in PKCS #8 of a type that certforge can use. |
+| `Permission denied (os error 13)`, `Is a directory (os error 21)` and the like | The system can't read the file. |
+| Anything else, such as `EOF while parsing …` | The file isn't an account that certforge wrote: it is empty, cut short or another file. |
+
+A cause that passes needs nothing: the next run goes on with the same
+account and key. For a file that is broken for good, there are two ways out:
+
+- Restore the file from a [backup](production.md#backups). Nothing else
+  changes.
+- Remove the file, and the next run makes a new one. A new account works
+  as the old one did, but has another URL at the CA, which matters to a CAA
+  record that names the URL in `accounturi`. A new key changes the TLSA
+  records of a certificate with [DANE](dane.md): certforge replaces them
+  right after it has written the certificate, and until the
+  [`ttl`](configuration.md#certificatedanettl) of the old records has
+  passed, a client that still has them refuses the new certificate. Lower
+  the TTL first where that matters, or remove the TLSA records and wait
+  their TTL before removing the key.
+
+  A certificate that isn't due keeps the old key in use: after removing the
+  file, `sudo certforge issue --name mail` makes the new key at once.
+
+The new key of a [key rotation](dane.md#key-rotation) in progress, in
+`/var/lib/certforge/pending/`, is the exception, as no certificate has it
+yet. When it doesn't load, certforge logs `can't use the pending key,
+starting the key rotation over` and makes another.
 
 ## Hooks
 
@@ -180,15 +219,9 @@ fixes it.
   later as `order became invalid`. Keep the port free while certforge
   runs, or use a `webroot`.
 - **Dry runs.** `--dry-run` with `renew` or `issue` can still register an
-  ACME account when none loads, and write the state file, with what it
+  ACME account when there is none, and write the state file, with what it
   holds already. Use `status` and `config-check` to see what a run would
   do.
-- **An account or a key that doesn't load.** When the account file or the
-  key of a certificate exists but can't be read, decrypted or parsed,
-  certforge makes a new account or a new key and writes it over the old
-  one, as if it were missing. Keep backups, and look into a
-  `creating new ACME account` or a `generating new key pair` in the log
-  that nothing explains.
 - **Different solvers in one certificate.** When the domains of one
   certificate use different solvers, a challenge can go to the solver of
   another domain, and the order fails. Give each certificate domains that

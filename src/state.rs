@@ -42,12 +42,11 @@ impl State {
     /// Load state from the state directory.
     pub fn load(state_dir: &Path) -> Result<Self> {
         let path = state_dir.join("state.json");
-        if !path.exists() {
-            return Ok(Self::default());
-        }
-
-        let data = std::fs::read_to_string(&path)
-            .map_err(|e| Error::State(format!("failed to read state file: {e}")))?;
+        let data = match std::fs::read_to_string(&path) {
+            Ok(data) => data,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(Error::State(format!("failed to read state file: {e}"))),
+        };
         let state: State = serde_json::from_str(&data)
             .map_err(|e| Error::State(format!("failed to parse state file: {e}")))?;
         Ok(state)

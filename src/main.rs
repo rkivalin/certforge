@@ -19,6 +19,8 @@ mod reference_data;
 mod renew;
 mod solver;
 mod state;
+#[cfg(test)]
+mod test_ca;
 
 use std::process::ExitCode;
 

@@ -69,7 +69,9 @@ problem removes its entry, and the pointers to it, in the same commit.
   the unit is active, or runs a command. `error.rs` has the kinds of
   error, with the words that start their messages.
 - `reference.rs` and `reference_data.rs` are built in the tests alone, as
-  [The reference](#the-reference) says.
+  [The reference](#the-reference) says, and so is `test_ca.rs`, a CA in
+  memory that answers instant-acme's requests in the tests of `acme.rs` and
+  `renew.rs`: it issues certificates and checks no challenge.
 - `examples/` holds what a package installs beside the binary: the units,
   `certforge.service` and `certforge.timer`, and the configuration,
   `config.toml`, with most settings in comments. The tests of the
@@ -115,15 +117,18 @@ cargo run -- -c examples/config.toml config-check
   systemd. It covers reading and checking the configuration (`config.rs`,
   with configurations written in the tests), TLSA records (`dns/tlsa.rs`),
   keys (`keys.rs`), reading a certificate (`certs.rs`), writing the files
-  of a run (`files.rs`, `renew.rs`), the form of the log (`logging.rs`, and
-  `tests/logging.rs` with files in place of the journal's stream), the TLS-ALPN-01 solver (`solver/tls_alpn01.rs`, with
-  handshakes on loopback), the dynamic updates that are sent
-  (`dns/update.rs`, to a listener on loopback that takes any), the key that
-  a key rotation keeps between runs (`renew.rs`), `--version`, and the
-  reference, against `doc/` and `examples/config.toml`.
-  No test reaches an ACME server or a DNS server, or runs a renewal,
-  another solver, a hook or `systemd-creds`: a change to those is tried
-  against the CA and the DNS server below.
+  of a run (`files.rs`, `renew.rs`), loading or making an account
+  (`acme.rs`), runs of `renew` and `issue` at a CA in memory (`renew.rs`),
+  the form of the log (`logging.rs`, and `tests/logging.rs` with files in
+  place of the journal's stream), the TLS-ALPN-01 solver
+  (`solver/tls_alpn01.rs`, with handshakes on loopback), the dynamic
+  updates that are sent (`dns/update.rs`, to a listener on loopback that
+  takes any), the key that a key rotation keeps between runs (`renew.rs`),
+  `--version`, and the reference, against `doc/` and `examples/config.toml`.
+  No test reaches an ACME server or a DNS server, has a CA check a
+  challenge, runs a hook or `systemd-creds`, which is a program that fails
+  in the tests: a change to those is tried against the CA and the DNS
+  server below.
 - `config-check`, `status` and `--dry-run dane-publish` read files and do
   nothing else, so they run anywhere, with `-c` and `--state-dir` pointing
   at files of your own. `renew`, `issue` and `account` reach the CA, even

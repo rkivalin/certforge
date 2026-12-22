@@ -33,11 +33,22 @@ impl Attributes {
     }
 }
 
+/// What becomes of a file that is at the path of a new one already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Existing {
+    /// The new file replaces it.
+    Replace,
+    /// It stays as it is, and there is no new file.
+    Refuse,
+}
+
 /// Writes `contents` to `path` with `attributes`, creating the directory if it
 /// is missing. Whoever reads `path` gets what was there before or all of
 /// `contents`, and an error leaves the file as it was.
 pub fn write(path: &Path, contents: &[u8], attributes: &Attributes) -> io::Result<()> {
-    Staged::new(path, contents, attributes)?.commit()?.sync();
+    Staged::new(path, contents, attributes)?
+        .commit(Existing::Replace)?
+        .sync();
     Ok(())
 }
 
@@ -85,8 +96,16 @@ impl Staged {
         Ok(Self { file, path })
     }
 
-    /// Renames the file over its path.
-    pub fn commit(self) -> io::Result<Committed> {
+    /// Renames the file to its path, where `existing` says what becomes of a
+    /// file that is there.
+    pub fn commit(self, existing: Existing) -> io::Result<Committed> {
+        if existing == Existing::Refuse {
+            self.file.persist_noclobber(&self.path)?;
+            return Ok(Committed {
+                path: self.path,
+                old: Old::Missing,
+            });
+        }
         let old = tempfile::Builder::new()
             .prefix(&temporary_prefix(&self.path))
             .make_in(directory(&self.path), |name| {
@@ -221,7 +240,7 @@ mod tests {
                 drop(created);
                 let staged = Staged::new(&path, b"key", &Attributes::mode(final_mode)).unwrap();
                 let beside = mode(staged.file.path());
-                staged.commit().unwrap();
+                staged.commit(Existing::Replace).unwrap();
                 assert_eq!(
                     first & !(final_mode & 0o600),
                     0,
@@ -267,7 +286,7 @@ mod tests {
         let path = directory.path().join("mail.key");
         let commit = || {
             let staged = Staged::new(&path, b"new", &Attributes::mode(0o600)).unwrap();
-            staged.commit().unwrap()
+            staged.commit(Existing::Replace).unwrap()
         };
 
         commit().undo().unwrap();
@@ -281,6 +300,27 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "old");
         assert_eq!(fs::metadata(&path).unwrap().ino(), old);
         assert_eq!(names(directory.path()), ["mail.key"]);
+    }
+
+    #[test]
+    fn leaves_a_file_that_appeared_meanwhile() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mail.key");
+        let commit = || {
+            let staged = Staged::new(&path, b"new", &Attributes::mode(0o600)).unwrap();
+            staged.commit(Existing::Refuse)
+        };
+        fs::write(&path, "theirs").unwrap();
+        let error = commit().err().expect("a file is there");
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "theirs");
+        assert_eq!(names(directory.path()), ["mail.key"]);
+
+        fs::remove_file(&path).unwrap();
+        let committed = commit().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        committed.undo().unwrap();
+        assert_eq!(names(directory.path()), [""; 0]);
     }
 
     #[test]
@@ -373,7 +413,7 @@ mod tests {
         };
         let staged = Staged::new(&path, b"one", &attributes).unwrap();
         assert_eq!(fs::metadata(staged.file.path()).unwrap().gid(), group);
-        staged.commit().unwrap();
+        staged.commit(Existing::Replace).unwrap();
 
         write(&path, b"two", &Attributes::mode(0o640)).unwrap();
         assert_eq!(

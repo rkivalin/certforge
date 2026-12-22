@@ -29,8 +29,8 @@ pub struct Cli {
     /// print the records
     ///
     /// `renew` and `issue` order no certificate, write no key or certificate
-    /// and run no hook. They can still register an ACME account when none
-    /// loads, and write the state file.
+    /// and run no hook. They can still register an ACME account when there
+    /// is none, and write the state file.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
 

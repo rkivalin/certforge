@@ -85,6 +85,17 @@ Newest first.
   directory instead. Replace a hard link to one with a symbolic link, and
   an access control list on one with a default list on its directory, which
   new files get.
+- **An account or a key that doesn't load stops certforge.** 0.x took a file
+  that it couldn't read, decrypt or parse for a missing one, and wrote a new
+  account or a new key over it. Now `failed to load the ACME account from …`
+  ends the run, `failed to load the private key from …` fails the renewal of
+  the certificate, and the file stays as it is. Restore the file from a
+  backup, or remove it so that certforge makes a new one. For a certificate
+  with DANE, a new key means new TLSA records, and clients that still have
+  the old ones refuse the certificate until their TTL has passed ([An
+  account or a key that doesn't
+  load](troubleshooting.md#an-account-or-a-key-that-doesnt-load)).
+  `certforge account show` says whether the account loads.
 - **`key_owner`, `key_group`, `cert_owner` and `cert_group` with a name that
   the system doesn't have** fail a renewal before it orders a certificate.
   0.x wrote the certificate first.

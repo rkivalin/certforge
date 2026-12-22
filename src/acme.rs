@@ -1,16 +1,22 @@
 use std::net::IpAddr;
+use std::path::Path;
 use std::time::Duration;
 
 use instant_acme::{
-    Account, AccountCredentials, ChallengeType, Identifier, NewAccount, NewOrder, Order,
-    OrderStatus,
+    Account, AccountBuilder, AccountCredentials, ChallengeType, Identifier, NewAccount, NewOrder,
+    Order, OrderStatus,
 };
 
 use crate::config::AcmeConfig;
 use crate::credentials;
 use crate::error::{Error, Result};
-use crate::files::Attributes;
+use crate::files::{Attributes, Existing};
 use crate::permissions::KEY_MODE;
+
+/// How a client gets its connection to the CA: `&Account::builder`, over
+/// HTTPS.
+pub type Builder<'a> =
+    &'a (dyn Fn() -> std::result::Result<AccountBuilder, instant_acme::Error> + Sync);
 
 pub struct AcmeClient {
     account: Account,
@@ -28,38 +34,62 @@ pub struct ChallengeInfo {
     pub dns_value: String,
 }
 
+/// The file of the account.
+fn account_path(config: &AcmeConfig) -> &Path {
+    let credential = config.account_key_credential.as_deref();
+    let path = credential.or(config.account_key_path.as_deref());
+    path.unwrap_or(Path::new(""))
+}
+
 impl AcmeClient {
     /// Load existing account or create a new one if credentials don't exist.
-    pub async fn new(config: &AcmeConfig) -> Result<Self> {
-        match Self::load(config).await {
-            Ok(client) => Ok(client),
-            Err(_) => Self::create(config).await,
+    /// Credentials that exist and don't load are an error, and stay as they are.
+    pub async fn new(config: &AcmeConfig, builder: Builder<'_>) -> Result<Self> {
+        match Self::load_with(config, builder).await {
+            Err(Error::CredentialNotFound { .. }) => {
+                Self::create_with(config, builder, Existing::Refuse).await
+            }
+            loaded => loaded,
         }
     }
 
     /// Load an existing account from credentials. Errors if no credentials exist.
     pub async fn load(config: &AcmeConfig) -> Result<Self> {
+        Self::load_with(config, &Account::builder).await
+    }
+
+    async fn load_with(config: &AcmeConfig, builder: Builder<'_>) -> Result<Self> {
+        const WHAT: &str = "ACME account";
         let data = credentials::load_secret(
+            WHAT,
             config.account_key_credential.as_deref(),
             config.account_key_path.as_deref(),
         )
         .await?;
 
-        let creds: AccountCredentials = serde_json::from_slice(&data)
-            .map_err(|e| Error::Config(format!("invalid account credentials: {e}")))?;
-        let account = Account::builder()
-            .map_err(Error::Acme)?
+        let path = account_path(config);
+        let creds: AccountCredentials =
+            serde_json::from_slice(&data).map_err(|e| credentials::load_error(WHAT, path, e))?;
+        let account = builder()?
             .from_credentials(creds)
-            .await?;
+            .await
+            .map_err(|e| credentials::load_error(WHAT, path, Error::Acme(e)))?;
         tracing::info!(id = %account.id(), "loaded existing ACME account");
         Ok(Self { account })
     }
 
-    /// Create a new ACME account and save credentials.
+    /// Create a new ACME account and save credentials, over those that exist.
     pub async fn create(config: &AcmeConfig) -> Result<Self> {
+        Self::create_with(config, &Account::builder, Existing::Replace).await
+    }
+
+    async fn create_with(
+        config: &AcmeConfig,
+        builder: Builder<'_>,
+        existing: Existing,
+    ) -> Result<Self> {
         tracing::info!(directory = %config.directory_url, "creating new ACME account");
-        let (account, creds) = Account::builder()
-            .map_err(Error::Acme)?
+        let (account, creds) = builder()?
             .create(
                 &NewAccount {
                     contact: &config
@@ -80,14 +110,20 @@ impl AcmeClient {
         let creds_json = serde_json::to_vec(&creds)
             .map_err(|e| Error::Config(format!("failed to serialize credentials: {e}")))?;
 
+        let write_error = |e: Error| {
+            let path = account_path(config).display();
+            Error::Config(format!("failed to write the ACME account to {path}: {e}"))
+        };
         credentials::stage_secret(
             &creds_json,
             config.account_key_credential.as_deref(),
             config.account_key_path.as_deref(),
             &Attributes::mode(KEY_MODE),
         )
-        .await?
-        .commit()?
+        .await
+        .map_err(write_error)?
+        .commit(existing)
+        .map_err(|e| write_error(e.into()))?
         .sync();
         if let Some(cred_path) = &config.account_key_credential {
             tracing::info!(path = %cred_path.display(), "saved account credentials (encrypted)");
@@ -254,5 +290,89 @@ impl AcmeClient {
     pub async fn deactivate(self) -> Result<()> {
         self.account.deactivate().await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::test_ca::TestCa;
+
+    fn config(settings: &str) -> AcmeConfig {
+        toml::from_str(&format!(
+            "directory_url = \"{}\"\n\
+             contact = [\"mailto:admin@example.com\"]\n\
+             {settings}",
+            TestCa::directory_url()
+        ))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn registers_an_account_only_when_it_has_none() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("new/account.key");
+        let config = config(&format!("account_key_path = {path:?}"));
+        let ca = TestCa::default();
+
+        let first = AcmeClient::new(&config, &|| ca.builder()).await.unwrap();
+        let written = fs::read(&path).unwrap();
+        let second = AcmeClient::new(&config, &|| ca.builder()).await.unwrap();
+        assert_eq!(first.account().id(), second.account().id());
+        assert_eq!(ca.accounts(), 1);
+        assert_eq!(fs::read(&path).unwrap(), written);
+    }
+
+    /// Fails unless the account of `config` doesn't load, for a reason that
+    /// has `cause` in it, and its file at `path` stays as it is.
+    async fn assert_kept(ca: &TestCa, config: &AcmeConfig, path: &Path, cause: &str) {
+        let before = fs::read(path).ok();
+        let registered = ca.accounts();
+        let Err(error) = AcmeClient::new(config, &|| ca.builder()).await else {
+            panic!("an account that doesn't load for {cause:?} was replaced");
+        };
+        let error = error.to_string();
+        let start = format!("failed to load the ACME account from {}: ", path.display());
+        assert!(
+            error.starts_with(&start) && error.contains(cause),
+            "the error names the file and {cause:?}: {error}"
+        );
+        assert_eq!(fs::read(path).ok(), before, "the file is as it was");
+        assert_eq!(ca.accounts(), registered, "no account is registered");
+    }
+
+    #[tokio::test]
+    async fn keeps_an_account_that_doesnt_load() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("account.key");
+        let plain = config(&format!("account_key_path = {path:?}"));
+        let encrypted = config(&format!("account_key_credential = {path:?}"));
+        let ca = TestCa::default();
+
+        for contents in ["", "{", "{}"] {
+            fs::write(&path, contents).unwrap();
+            assert_kept(&ca, &plain, &path, "line 1").await;
+        }
+        fs::remove_file(&path).unwrap();
+        AcmeClient::new(&plain, &|| ca.builder()).await.unwrap();
+        // The next request, which a new account would send, gets its answer.
+        ca.go_down_for(1);
+        assert_kept(&ca, &plain, &path, "the network is down").await;
+        assert_kept(&ca, &encrypted, &path, "systemd-creds decrypt failed").await;
+
+        let Err(error) = AcmeClient::create_with(&plain, &|| ca.builder(), Existing::Refuse).await
+        else {
+            panic!("an account that appeared meanwhile was replaced");
+        };
+        let expected = format!("failed to write the ACME account to {}: ", path.display());
+        assert!(error.to_string().contains(&expected), "{error}");
+
+        // A directory can't be read, not even by root.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert_kept(&ca, &plain, &path, "directory").await;
+        assert_kept(&ca, &encrypted, &path, "directory").await;
     }
 }

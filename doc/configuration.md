@@ -300,7 +300,10 @@ A file that holds the private key, as PEM, in PKCS #8. certforge makes the
 key when it first issues the certificate and writes it there, creating
 the directory if it is missing, and keeps it at renewals unless
 [`rotate_key`](#certificaterotate_key) is on. A key put there beforehand is
-used if it is a PKCS #8 key of `key_type`, in PEM or DER.
+used if it is a PKCS #8 key of `key_type`, in PEM or DER. A file that holds
+no key that certforge can use fails the renewal, and stays as it is
+([An account or a key that doesn't
+load](troubleshooting.md#an-account-or-a-key-that-doesnt-load)).
 
 ### `certificate.key_mode`
 

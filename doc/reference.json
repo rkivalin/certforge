@@ -377,7 +377,7 @@
               "type": "string"
             },
             "key_path": {
-              "description": "A file that holds the private key, as PEM, in PKCS #8. certforge makes the key when it first issues the certificate and writes it there, creating the directory if it is missing, and keeps it at renewals unless `rotate_key` is on. A key put there beforehand is used if it is a PKCS #8 key of `key_type`, in PEM or DER, and replaced by a new one otherwise.",
+              "description": "A file that holds the private key, as PEM, in PKCS #8. certforge makes the key when it first issues the certificate and writes it there, creating the directory if it is missing, and keeps it at renewals unless `rotate_key` is on. A key put there beforehand is used if it is a PKCS #8 key of `key_type`, in PEM or DER. A file that holds no key that certforge can use fails the renewal, and stays as it is.",
               "type": "string"
             },
             "key_type": {

@@ -38,6 +38,7 @@ pub async fn load_tsig_signer(
     dns_config: &config::DnsClientConfig,
 ) -> Result<Arc<dyn MessageFinalizer>> {
     let raw_key = credentials::load_secret(
+        "TSIG key",
         dns_config.tsig_key_credential.as_deref(),
         dns_config.tsig_key_path.as_deref(),
     )

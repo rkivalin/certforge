@@ -334,8 +334,8 @@ pub struct CertificateConfig {
     /// the key when it first issues the certificate and writes it there,
     /// creating the directory if it is missing, and keeps it at renewals
     /// unless `rotate_key` is on. A key put there beforehand is used if it is
-    /// a PKCS #8 key of `key_type`, in PEM or DER, and replaced by a new one
-    /// otherwise.
+    /// a PKCS #8 key of `key_type`, in PEM or DER. A file that holds no key
+    /// that certforge can use fails the renewal, and stays as it is.
     pub key_path: Option<PathBuf>,
     /// The mode of the file of `key_path`, in octal, as in `"0640"`.
     /// `config-check` refuses what isn't an octal number.
