@@ -33,7 +33,7 @@ rsa = { version = "0.10", default-features = false, features = ["encoding"] }
 getrandom = { version = "0.4", features = ["sys_rng"] }
 x509-parser = "0.16"
 pem = "3"
-sha2 = "0.10"
+sha2 = "0.11"
 base64 = "0.23"
 hex = "0.4"
 rustls-pki-types = "1"
