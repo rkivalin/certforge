@@ -389,7 +389,7 @@ dependencies = [
  "hyper-util",
  "instant-acme",
  "libc",
- "pem 3.0.6",
+ "pem 4.0.1",
  "rcgen 0.13.2",
  "ring",
  "rsa",
