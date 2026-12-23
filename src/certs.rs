@@ -118,6 +118,7 @@ pub fn canonical(name: &str) -> String {
     }
 }
 
+/// The names of a certificate, and none when one of them can't be read.
 fn extract_san(cert: &X509Certificate) -> Vec<String> {
     let mut names = Vec::new();
 
@@ -137,6 +138,7 @@ fn extract_san(cert: &X509Certificate) -> Vec<String> {
                         names.push(parts.join(":"));
                     }
                 }
+                GeneralName::Invalid(..) => return Vec::new(),
                 _ => {}
             }
         }
@@ -239,6 +241,26 @@ mod tests {
         for (has, wants, expected) in changes {
             assert_eq!(change(has, wants).as_deref(), Some(expected));
         }
+    }
+
+    #[test]
+    fn has_no_names_when_one_cant_be_read() {
+        let names = |last: &[u8]| {
+            // The names of the type dNSName, [2], of an extension subjectAltName
+            let mut list = b"\x82\x0da.example.com".to_vec();
+            list.extend([0x82, last.len() as u8]);
+            list.extend(last);
+            let mut value = vec![0x30, list.len() as u8];
+            value.extend(list);
+            let mut params = rcgen::CertificateParams::default();
+            let extension = rcgen::CustomExtension::from_oid_content(&[2, 5, 29, 17], value);
+            params.custom_extensions = vec![extension];
+            let key = rcgen::KeyPair::generate().unwrap();
+            let certificate = params.self_signed(&key).unwrap();
+            CertInfo::from_pem(&certificate.pem()).unwrap().san
+        };
+        assert_eq!(names(b"b.example.com"), ["a.example.com", "b.example.com"]);
+        assert_eq!(names(b"\xff.example.com"), [""; 0]);
     }
 
     #[test]
