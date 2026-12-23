@@ -710,7 +710,8 @@ impl Config {
                 path.display()
             ))
         })?;
-        let config: Config = toml::from_str(&content)
+        // toml keeps the CRLF of a multi-line string, such as the script of a hook.
+        let config: Config = toml::from_str(&content.replace("\r\n", "\n"))
             .map_err(|e| Error::Config(format!("failed to parse config: {e}")))?;
         config.validate()?;
         Ok(config)
@@ -1060,6 +1061,36 @@ mod tests {
             error.contains("at line 4") && error.contains("unknown field `default_solver`"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn loads_a_file_with_crlf_as_one_with_lf() {
+        let text = "\
+[acme]
+account_key_path = \"account.key\"
+contact = [\"mailto:admin@example.com\"]
+
+[[hook]]
+name = \"reload\"
+type = \"command\"
+command = [\"sh\", \"-c\", '''
+systemctl reload postfix
+systemctl reload nginx
+''']
+";
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        for text in [text.to_owned(), text.replace('\n', "\r\n")] {
+            std::fs::write(&path, text).unwrap();
+            let config = Config::load(&path).unwrap();
+            let HookConfig::Command { command } = &config.hook[0].hook else {
+                panic!("{:?} is no command", config.hook[0]);
+            };
+            assert_eq!(
+                command[2],
+                "systemctl reload postfix\nsystemctl reload nginx\n"
+            );
+        }
     }
 
     #[test]

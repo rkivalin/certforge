@@ -47,7 +47,7 @@ clap = { version = "4", features = ["derive"] }
 
 # Config
 serde = { version = "1", features = ["derive"] }
-toml = "0.8"
+toml = "1"
 
 # Logging
 tracing = "0.1"
