@@ -14,7 +14,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::{Request, Response, StatusCode};
 use instant_acme::{Account, AccountBuilder, BodyWrapper, BytesResponse, HttpClient};
-use rcgen::{CertificateParams, KeyPair, PublicKeyData, SignatureAlgorithm};
+use rcgen::{CertificateParams, Issuer, KeyPair, PublicKeyData, SignatureAlgorithm};
 use ring::signature::{self, UnparsedPublicKey, VerificationAlgorithm};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -390,13 +390,12 @@ fn issue(names: &[String], csr: &[u8]) -> String {
 
 /// The certificate for `names` and `key` that expires in `days`, as PEM.
 pub fn issue_for(names: &[String], key: &impl PublicKeyData, days: u64) -> String {
-    let issuer_key = KeyPair::generate().unwrap();
-    let issuer = CertificateParams::default().self_signed(&issuer_key);
+    let issuer = Issuer::new(CertificateParams::default(), KeyPair::generate().unwrap());
     let expiry = chrono::Utc::now() + chrono::Days::new(days);
     let mut params = CertificateParams::new(names.to_vec()).unwrap();
     params.not_after =
         rcgen::date_time_ymd(expiry.year(), expiry.month() as u8, expiry.day() as u8);
-    let certificate = params.signed_by(key, &issuer.unwrap(), &issuer_key);
+    let certificate = params.signed_by(key, &issuer);
     certificate.unwrap().pem()
 }
 
@@ -419,7 +418,7 @@ impl PublicKeyData for PublicKey {
         &self.0
     }
 
-    fn algorithm(&self) -> &SignatureAlgorithm {
+    fn algorithm(&self) -> &'static SignatureAlgorithm {
         match self.0.len() {
             65 => &rcgen::PKCS_ECDSA_P256_SHA256,
             97 => &rcgen::PKCS_ECDSA_P384_SHA384,

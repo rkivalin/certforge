@@ -26,7 +26,7 @@ hickory-proto = { version = "0.25", features = ["dnssec-ring"] }
 hickory-client = { version = "0.25", features = ["dnssec-ring"] }
 
 # Crypto / Certificates
-rcgen = "0.13"
+rcgen = "0.14"
 ring = "0.17"
 # Generates RSA keys, which ring can't; ring signs with them
 rsa = { version = "0.10", default-features = false, features = ["encoding"] }
