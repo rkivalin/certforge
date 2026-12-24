@@ -3,10 +3,10 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use rcgen::{CertificateParams, CustomExtension, KeyPair, SanType};
-use ring::digest;
 use rustls::crypto::aws_lc_rs;
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
+use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
@@ -175,11 +175,11 @@ fn generate_acme_cert(identifier: &str, key_authorization: &str) -> Result<Certi
 
     // acmeIdentifier extension: DER-encoded ASN.1 OCTET STRING of SHA-256(key_authorization)
     // RFC 8737 Section 3: The value is the SHA-256 digest, wrapped in an ASN.1 OCTET STRING
-    let auth_hash = digest::digest(&digest::SHA256, key_authorization.as_bytes());
+    let auth_hash = Sha256::digest(key_authorization.as_bytes());
     let mut der_value = Vec::new();
     der_value.push(0x04); // OCTET STRING tag
-    der_value.push(auth_hash.as_ref().len() as u8);
-    der_value.extend_from_slice(auth_hash.as_ref());
+    der_value.push(auth_hash.len() as u8);
+    der_value.extend_from_slice(&auth_hash);
 
     let mut ext = CustomExtension::from_oid_content(ACME_IDENTIFIER_OID, der_value);
     ext.set_criticality(true);
@@ -244,7 +244,6 @@ pub mod tests {
         WantsVerifier,
     };
     use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
-    use sha2::{Digest, Sha256};
     use tokio::net::TcpStream;
     use tokio_rustls::TlsConnector;
     use x509_parser::prelude::*;

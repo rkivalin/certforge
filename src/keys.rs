@@ -1,5 +1,5 @@
-use ring::rand::SystemRandom;
-use ring::signature::{self, EcdsaKeyPair, KeyPair as _, RsaKeyPair};
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{self, EcdsaKeyPair, KeyPair as _, RsaKeyPair};
 use rsa::pkcs8::EncodePrivateKey as _;
 
 use crate::config::KeyType;
@@ -77,20 +77,12 @@ impl CertKeyPair {
         // Validate the key can be parsed
         match key_type {
             KeyType::EcdsaP256 => {
-                EcdsaKeyPair::from_pkcs8(
-                    &signature::ECDSA_P256_SHA256_ASN1_SIGNING,
-                    &der,
-                    &SystemRandom::new(),
-                )
-                .map_err(|e| Error::Key(format!("invalid ECDSA P-256 key: {e}")))?;
+                EcdsaKeyPair::from_pkcs8(&signature::ECDSA_P256_SHA256_ASN1_SIGNING, &der)
+                    .map_err(|e| Error::Key(format!("invalid ECDSA P-256 key: {e}")))?;
             }
             KeyType::EcdsaP384 => {
-                EcdsaKeyPair::from_pkcs8(
-                    &signature::ECDSA_P384_SHA384_ASN1_SIGNING,
-                    &der,
-                    &SystemRandom::new(),
-                )
-                .map_err(|e| Error::Key(format!("invalid ECDSA P-384 key: {e}")))?;
+                EcdsaKeyPair::from_pkcs8(&signature::ECDSA_P384_SHA384_ASN1_SIGNING, &der)
+                    .map_err(|e| Error::Key(format!("invalid ECDSA P-384 key: {e}")))?;
             }
             KeyType::Rsa2048 => {
                 parse_rsa(&der, 2048)?;
@@ -118,10 +110,9 @@ impl CertKeyPair {
                 let kp = EcdsaKeyPair::from_pkcs8(
                     &signature::ECDSA_P256_SHA256_ASN1_SIGNING,
                     &self.pkcs8_der,
-                    &SystemRandom::new(),
                 )
                 .map_err(|e| Error::Key(format!("failed to parse key for SPKI: {e}")))?;
-                // ring's public_key() returns the raw public key bytes.
+                // aws-lc-rs's public_key() returns the raw public key bytes.
                 // We need to wrap it in SPKI ASN.1 structure.
                 Ok(wrap_spki(EC_P256_ALGORITHM, kp.public_key().as_ref()))
             }
@@ -129,7 +120,6 @@ impl CertKeyPair {
                 let kp = EcdsaKeyPair::from_pkcs8(
                     &signature::ECDSA_P384_SHA384_ASN1_SIGNING,
                     &self.pkcs8_der,
-                    &SystemRandom::new(),
                 )
                 .map_err(|e| Error::Key(format!("failed to parse key for SPKI: {e}")))?;
                 Ok(wrap_spki(EC_P384_ALGORITHM, kp.public_key().as_ref()))
@@ -158,7 +148,9 @@ fn generate_rsa(bits: usize) -> Result<Vec<u8>> {
 fn parse_rsa(der: &[u8], bits: usize) -> Result<RsaKeyPair> {
     let error = |e: String| Error::Key(format!("invalid RSA {bits} key: {e}"));
     let key = RsaKeyPair::from_pkcs8(der).map_err(|e| error(e.to_string()))?;
-    let has = key.public().modulus_len() * 8;
+    let modulus = key.public_key().modulus();
+    let modulus = modulus.big_endian_without_leading_zero();
+    let has = modulus.len() * 8 - modulus[0].leading_zeros() as usize;
     if has != bits {
         return Err(error(format!("it has {has} bits")));
     }
@@ -306,5 +298,19 @@ mod tests {
             error.expect("a key of 2048 bits is taken").to_string(),
             "key error: invalid RSA 4096 key: it has 2048 bits"
         );
+    }
+
+    #[test]
+    fn refuses_an_rsa_key_a_few_bits_short() {
+        for (key_type, bits, reason) in [
+            (KeyType::Rsa2048, 2047, "TooSmall"),
+            (KeyType::Rsa4096, 4094, "it has 4094 bits"),
+        ] {
+            let der = generate_rsa(bits).unwrap();
+            let Err(error) = CertKeyPair::from_pem_or_der(&der, &key_type) else {
+                panic!("a key of {bits} bits is taken as {key_type}");
+            };
+            assert!(error.to_string().ends_with(reason), "{bits} bits: {error}");
+        }
     }
 }

@@ -15,7 +15,7 @@ exits. One TOML file, `/etc/certforge/config.toml`, says what to do, and
 `/var/lib/certforge` holds the state between runs.
 
 It is a single Rust binary (tokio, instant-acme, hickory-dns, rcgen, rustls
-with aws-lc-rs, ring and rsa, zbus). There is no design document: `doc/` is
+with aws-lc-rs, rsa, zbus). There is no design document: `doc/` is
 the documentation for operators, and a change that they see, such as a
 setting, a command, a file that a run writes or a message that the docs
 quote, changes it in the same commit. `doc/reference.json` is made from the
@@ -68,8 +68,8 @@ it, in the same commit, and the section with its last entry.
   `dns/tsig.rs` signs them all, queries included, with the TSIG key of a
   DNS client, and `dns/tlsa.rs` computes and formats a TLSA record.
 - `keys.rs` generates and reads the keys of certificates, ECDSA and RSA.
-  The crate rsa generates an RSA key and does nothing else: ring, which
-  can't, reads it and signs with it.
+  The crate rsa generates an RSA key and does nothing else: aws-lc-rs reads
+  it and signs with it.
   `credentials.rs` reads a secret from its file, or with
   `systemd-creds decrypt` from an encrypted credential, and writes one.
   `files.rs` writes every file that a run writes: under a temporary name,

@@ -240,6 +240,7 @@ version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "aws-lc-rs",
  "base64 0.23.1",
  "chrono",
  "clap",
@@ -253,7 +254,6 @@ dependencies = [
  "libc",
  "pem",
  "rcgen",
- "ring",
  "rsa",
  "rustls",
  "rustls-pki-types",
