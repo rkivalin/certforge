@@ -80,7 +80,7 @@ libc = "0.2"
 tempfile = "3"
 
 # systemd D-Bus
-zbus = "5"
+zbus = { version = "6", features = ["unixexec"] }
 
 [dev-dependencies]
 # What src/reference.rs needs, in the tests alone

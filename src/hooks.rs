@@ -51,18 +51,21 @@ async fn run_hook(hook: &HookConfig, dry_run: bool) -> Result<()> {
 
 /// Reload or restart a systemd unit via D-Bus.
 async fn systemd_unit_action(unit: &str, action: &str) -> Result<()> {
-    let connection = zbus::Connection::system().await.map_err(|e| Error::Hook {
-        hook: format!("systemd-{action}({unit})"),
-        message: format!("failed to connect to system bus: {e}"),
-    })?;
+    let connection = zbus::Connection::system()
+        .await
+        .map_err(|e| match e {
+            zbus::Error::Connection(e, _) => zbus::Error::InputOutput(e),
+            e => e,
+        })
+        .map_err(|e| Error::Hook {
+            hook: format!("systemd-{action}({unit})"),
+            message: format!("failed to connect to system bus: {e}"),
+        })?;
 
     let proxy: zbus::Proxy<'_> = zbus::proxy::Builder::new(&connection)
         .interface("org.freedesktop.systemd1.Manager")
-        .expect("valid interface")
         .path("/org/freedesktop/systemd1")
-        .expect("valid path")
         .destination("org.freedesktop.systemd1")
-        .expect("valid destination")
         .build()
         .await
         .map_err(|e| Error::Hook {
@@ -71,21 +74,19 @@ async fn systemd_unit_action(unit: &str, action: &str) -> Result<()> {
         })?;
 
     // Check if the unit is active before acting — don't start a stopped service
-    let unit_path: zbus::zvariant::OwnedObjectPath = proxy
-        .call("GetUnit", &(unit,))
-        .await
-        .map_err(|e| Error::Hook {
-            hook: format!("systemd-{action}({unit})"),
-            message: format!("GetUnit failed: {e}"),
-        })?;
+    let unit_path: zbus::OwnedObjectPath =
+        proxy
+            .call("GetUnit", &(unit,))
+            .await
+            .map_err(|e| Error::Hook {
+                hook: format!("systemd-{action}({unit})"),
+                message: format!("GetUnit failed: {e}"),
+            })?;
 
     let unit_proxy: zbus::Proxy<'_> = zbus::proxy::Builder::new(&connection)
         .interface("org.freedesktop.systemd1.Unit")
-        .expect("valid interface")
         .path(unit_path)
-        .expect("valid path")
         .destination("org.freedesktop.systemd1")
-        .expect("valid destination")
         .build()
         .await
         .map_err(|e| Error::Hook {
@@ -113,7 +114,7 @@ async fn systemd_unit_action(unit: &str, action: &str) -> Result<()> {
         _ => unreachable!(),
     };
 
-    let _: zbus::zvariant::OwnedObjectPath =
+    let _: zbus::OwnedObjectPath =
         proxy
             .call(method, &(unit, "replace"))
             .await
