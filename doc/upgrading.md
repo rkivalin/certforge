@@ -33,6 +33,44 @@ restart: the next run is the new version.
 
 Newest first.
 
+### After 1.91
+
+An upgrade from `1.91` or older:
+
+- **An RSA key whose private exponent doesn't fit its other numbers fails the
+  renewal.** certforge checks an RSA key in full when it loads the file,
+  where it signed with such a key before. It never made one itself: this is
+  about a key file that came from elsewhere
+  ([`key_path`](configuration.md#certificatekey_path)). The renewal fails
+  with `failed to load the private key from …`, and only once the certificate
+  is due, so check the key when you upgrade. With the new version, `sudo
+  certforge --dry-run issue --name <name>` fails with that message, without
+  asking the CA. `certforge config-check` doesn't read the keys. For a key in
+  a plain file, `openssl rsa -check -noout -in <file>` prints `RSA key not
+  ok`, and exits with the status 0 all the same. Put a sound key in the place
+  of such a file, or remove it so that certforge makes a new one, and run
+  `sudo certforge issue --name <name>` right away: a certificate that isn't
+  due keeps its old key, and a service needs the two to fit. When that
+  command ends well, it is done. For a certificate with DANE, a new key means
+  new TLSA records ([An account or a key that doesn't
+  load](troubleshooting.md#an-account-or-a-key-that-doesnt-load)). A
+  certificate with [`rotate_key`](configuration.md#certificaterotate_key)
+  gets a new key at every renewal, and is not affected.
+- **A CA whose certificate is under one of eight intermediate authorities of
+  emSign is refused.** The private keys of these authorities are known
+  (RUSTSEC-2026-0382), and rustls-webpki, which verifies the certificate of
+  the CA's server, has refused every chain with one of their public keys
+  since its version 0.103.16. Its source names them `EMDVTLSCAG3`,
+  `EMEVTLSCAG3`, `EMOVTLSCAG3` and `EMOVCSCAG3`, each with `B` and with `C`.
+  certforge can order nothing from such a CA. `sudo certforge account show`
+  with the new version asks the CA, and fails for such a CA with `client
+  error (Connect)`, which doesn't name the cause. `config-check` and a dry
+  run don't ask the CA. Until the CA has another certificate, the way out is
+  another CA: write its
+  [`directory_url`](configuration.md#acmedirectory_url), and give it an
+  [`account_key_path`](configuration.md#acmeaccount_key_path) of its own, as
+  the account file names the CA that it belongs to.
+
 ### 1.N, from 0.x
 
 - **The numbering changes.** After 0.10.0 comes `1.N`, and each later
