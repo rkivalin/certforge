@@ -120,7 +120,8 @@ The documentation is in [doc/](doc/README.md), and on
 
 ## Building
 
-certforge is written in Rust. A build and the checks that CI runs:
+certforge is written in Rust, and a build needs a C compiler too, such as
+gcc. A build and the checks that CI runs:
 
 ```sh
 cargo build --release --locked

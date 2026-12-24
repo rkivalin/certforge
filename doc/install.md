@@ -109,7 +109,10 @@ The tags of the releases are signed with the same key.
 
 ### From source
 
-A build needs Rust:
+A build needs Rust and a C compiler, such as gcc. It compiles its own
+AWS-LC, the cryptography that certforge uses, also on a system that has it as
+a library: `AWS_LC_SYS_USE_SYSTEM=1` in the environment of the build links
+that library instead.
 
 ```sh
 git clone https://github.com/rkivalin/certforge

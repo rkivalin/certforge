@@ -1,0 +1,5 @@
+# aws-lc-sys would link the AWS-LC of the system where it finds one, and the
+# binary would then run only where that library is. A value in the environment
+# of the build takes the place of this one.
+[env]
+AWS_LC_SYS_USE_SYSTEM = "0"

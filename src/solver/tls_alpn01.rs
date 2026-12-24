@@ -4,6 +4,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use rcgen::{CertificateParams, CustomExtension, KeyPair, SanType};
 use ring::digest;
+use rustls::crypto::aws_lc_rs;
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use tokio::net::TcpListener;
@@ -71,7 +72,10 @@ impl TlsAlpn01Solver {
                 certs: certs.clone(),
             });
 
-            let mut tls_config = rustls::ServerConfig::builder()
+            let provider = Arc::new(aws_lc_rs::default_provider());
+            let mut tls_config = rustls::ServerConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .map_err(|e| Error::Solver(format!("TLS-ALPN-01 failed to configure TLS: {e}")))?
                 .with_no_client_auth()
                 .with_cert_resolver(resolver);
             tls_config.alpn_protocols = vec![ACME_TLS_ALPN_PROTO.to_vec()];
@@ -188,7 +192,7 @@ fn generate_acme_cert(identifier: &str, key_authorization: &str) -> Result<Certi
     let cert_der = rustls_pki_types::CertificateDer::from(cert.der().to_vec());
     let key_der = rustls_pki_types::PrivatePkcs8KeyDer::from(key_pair.serialize_der());
 
-    let signing_key = rustls::crypto::ring::sign::any_supported_type(&key_der.into())
+    let signing_key = aws_lc_rs::sign::any_supported_type(&key_der.into())
         .map_err(|e| Error::Certificate(format!("failed to create signing key: {e}")))?;
 
     Ok(CertifiedKey::new(vec![cert_der], signing_key))
@@ -234,7 +238,11 @@ impl super::Solver for TlsAlpn01Solver {
 #[cfg(test)]
 pub mod tests {
     use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-    use rustls::{AlertDescription, DigitallySignedStruct, SignatureScheme};
+    use rustls::version::TLS12;
+    use rustls::{
+        AlertDescription, ClientConfig, ConfigBuilder, DigitallySignedStruct, SignatureScheme,
+        WantsVerifier,
+    };
     use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
     use sha2::{Digest, Sha256};
     use tokio::net::TcpStream;
@@ -280,7 +288,7 @@ pub mod tests {
         }
 
         fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-            rustls::crypto::ring::default_provider()
+            aws_lc_rs::default_provider()
                 .signature_verification_algorithms
                 .supported_schemes()
         }
@@ -324,7 +332,20 @@ pub mod tests {
         sni: Option<&str>,
         alpn: &[&[u8]],
     ) -> std::io::Result<(Option<Vec<u8>>, Vec<u8>)> {
-        let mut config = rustls::ClientConfig::builder()
+        let provider = Arc::new(aws_lc_rs::default_provider());
+        let config = ClientConfig::builder_with_provider(provider);
+        let config = config.with_safe_default_protocol_versions().unwrap();
+        handshake_with(config, address, sni, alpn).await
+    }
+
+    /// `handshake` with the versions of TLS and the key exchanges of `config`.
+    async fn handshake_with(
+        config: ConfigBuilder<ClientConfig, WantsVerifier>,
+        address: SocketAddr,
+        sni: Option<&str>,
+        alpn: &[&[u8]],
+    ) -> std::io::Result<(Option<Vec<u8>>, Vec<u8>)> {
+        let mut config = config
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(AnyCertificate))
             .with_no_client_auth();
@@ -359,6 +380,35 @@ pub mod tests {
             Some(rustls::Error::AlertReceived(alert)) => assert_eq!(*alert, expected, "{what}"),
             _ => panic!("a handshake {what} ends without an alert: {error}"),
         }
+    }
+
+    /// Checks that a CA that connects with `config` to a solver at `address`
+    /// gets the certificate of its challenge.
+    async fn assert_validates(
+        config: ConfigBuilder<ClientConfig, WantsVerifier>,
+        address: SocketAddr,
+    ) {
+        let name = "test.example.com";
+        let solver = TlsAlpn01Solver::new(vec![address]);
+        solver.present(&challenge(name)).await.unwrap();
+        let (protocol, der) = handshake_with(config, address, Some(name), &[ACME_TLS_ALPN_PROTO])
+            .await
+            .unwrap_or_else(|e| panic!("the handshake failed: {e}"));
+        assert_eq!(protocol.as_deref(), Some(ACME_TLS_ALPN_PROTO));
+        assert_answers(&X509Certificate::from_der(&der).unwrap().1, name);
+    }
+
+    /// Checks that a certificate answers the challenge of `identifier`.
+    fn assert_answers(cert: &X509Certificate, identifier: &str) {
+        let extension = cert
+            .extensions()
+            .iter()
+            .find(|e| e.oid.to_id_string() == "1.3.6.1.5.5.7.1.31")
+            .unwrap_or_else(|| panic!("{identifier}: no acmeIdentifier extension"));
+        assert!(extension.critical, "{identifier}");
+        let mut value = vec![0x04, 32];
+        value.extend(Sha256::digest(challenge(identifier).key_authorization));
+        assert_eq!(extension.value, value, "{identifier}");
     }
 
     #[tokio::test]
@@ -404,16 +454,25 @@ pub mod tests {
                 "{identifier}"
             );
 
-            let extension = cert
-                .extensions()
-                .iter()
-                .find(|e| e.oid.to_id_string() == "1.3.6.1.5.5.7.1.31")
-                .unwrap_or_else(|| panic!("{identifier}: no acmeIdentifier extension"));
-            assert!(extension.critical, "{identifier}");
-            let mut value = vec![0x04, 32];
-            value.extend(Sha256::digest(challenge(identifier).key_authorization));
-            assert_eq!(extension.value, value, "{identifier}");
+            assert_answers(&cert, identifier);
         }
+    }
+
+    #[tokio::test]
+    async fn answers_a_ca_without_the_post_quantum_key_exchange() {
+        let mut provider = aws_lc_rs::default_provider();
+        provider.kx_groups = vec![aws_lc_rs::kx_group::X25519];
+        let config = ClientConfig::builder_with_provider(Arc::new(provider));
+        let config = config.with_safe_default_protocol_versions().unwrap();
+        assert_validates(config, free_address(7)).await;
+    }
+
+    #[tokio::test]
+    async fn answers_a_ca_that_speaks_tls_1_2_alone() {
+        let provider = Arc::new(aws_lc_rs::default_provider());
+        let config = ClientConfig::builder_with_provider(provider);
+        let config = config.with_protocol_versions(&[&TLS12]).unwrap();
+        assert_validates(config, free_address(8)).await;
     }
 
     #[tokio::test]

@@ -14,17 +14,17 @@ which is `certforge renew`, once a day, and it renews what is due and
 exits. One TOML file, `/etc/certforge/config.toml`, says what to do, and
 `/var/lib/certforge` holds the state between runs.
 
-It is a single Rust binary (tokio, instant-acme, hickory-dns, rcgen, ring
-and rsa, zbus). There is no design document: `doc/` is the documentation for
-operators, and a change that they see, such as a setting, a command, a
-file that a run writes or a message that the docs quote, changes it in the
-same commit. `doc/reference.json` is made from the code and changes with
-it, as [The reference](#the-reference) says. A defect that a release ships
-with goes into a section "Known problems" at the end of
-`doc/troubleshooting.md`, which the other pages point to where a setting has
-one (`grep -rn known-problems README.md doc/`). There is none now. A commit
-that fixes a listed problem removes its entry, and the pointers to it, in
-the same commit, and the section with its last entry.
+It is a single Rust binary (tokio, instant-acme, hickory-dns, rcgen, rustls
+with aws-lc-rs, ring and rsa, zbus). There is no design document: `doc/` is
+the documentation for operators, and a change that they see, such as a
+setting, a command, a file that a run writes or a message that the docs
+quote, changes it in the same commit. `doc/reference.json` is made from the
+code and changes with it, as [The reference](#the-reference) says. A defect
+that a release ships with goes into a section "Known problems" at the end
+of `doc/troubleshooting.md`, which the other pages point to where a setting
+has one (`grep -rn known-problems README.md doc/`). There is none now. A
+commit that fixes a listed problem removes its entry, and the pointers to
+it, in the same commit, and the section with its last entry.
 
 ## Layout
 
@@ -98,6 +98,9 @@ the same commit, and the section with its last entry.
   Dockerfile copies.
   `release/publish.sh` builds a release with it and publishes it, with the
   platforms that `release/publish.conf` names.
+- `.cargo/config.toml` has every build in the checkout, that of the
+  Dockerfile too, link the AWS-LC that the crate `aws-lc-sys` brings, not
+  one of the system.
 - `.github/workflows/ci.yml` runs the checks and the tests in the job
   `check`, and builds the release in the job `package`, as "Releases"
   says.
@@ -125,8 +128,9 @@ cargo test
 cargo run -- -c examples/config.toml config-check
 ```
 
-- `cargo test` needs Rust and nothing else: no network, no root and no
-  systemd. It covers reading and checking the configuration (`config.rs`,
+- `cargo test` needs Rust and a C compiler, which builds the C library of
+  aws-lc-rs, and nothing else: no network, no root and no systemd.
+  It covers reading and checking the configuration (`config.rs`,
   with configurations written in the tests), TLSA records (`dns/tlsa.rs`),
   keys (`keys.rs`), reading a certificate (`certs.rs`), writing the files
   of a run (`files.rs`, `renew.rs`), loading or making an account

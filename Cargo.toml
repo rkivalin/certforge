@@ -19,13 +19,13 @@ opt-level = 3
 
 [dependencies]
 # ACME
-instant-acme = { version = "0.8", default-features = false, features = ["hyper-rustls", "ring"] }
+instant-acme = { version = "0.8", default-features = false, features = ["aws-lc-rs", "hyper-rustls"] }
 
 # DNS
 hickory-proto = { version = "0.26", features = ["dnssec-ring"] }
 
 # Crypto / Certificates
-rcgen = "0.14"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 ring = "0.17"
 # Generates RSA keys, which ring can't; ring signs with them
 rsa = { version = "0.10", default-features = false, features = ["encoding"] }
@@ -67,8 +67,8 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 
 # TLS (for TLS-ALPN-01 solver)
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 
 # Trait async support
 async-trait = "0.1"
