@@ -22,7 +22,7 @@ opt-level = 3
 instant-acme = { version = "0.8", default-features = false, features = ["aws-lc-rs", "hyper-rustls"] }
 
 # DNS
-hickory-proto = { version = "0.26", features = ["dnssec-ring"] }
+hickory-proto = { version = "0.26", features = ["dnssec-aws-lc-rs"] }
 
 # Crypto / Certificates
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
