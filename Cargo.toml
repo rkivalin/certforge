@@ -22,8 +22,7 @@ opt-level = 3
 instant-acme = { version = "0.8", default-features = false, features = ["hyper-rustls", "ring"] }
 
 # DNS
-hickory-proto = { version = "0.25", features = ["dnssec-ring"] }
-hickory-client = { version = "0.25", features = ["dnssec-ring"] }
+hickory-proto = { version = "0.26", features = ["dnssec-ring"] }
 
 # Crypto / Certificates
 rcgen = "0.14"
@@ -40,7 +39,6 @@ rustls-pki-types = "1"
 
 # Async
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "process", "io-util"] }
-futures-core = "0.3"
 
 # CLI
 clap = { version = "4", features = ["derive"] }

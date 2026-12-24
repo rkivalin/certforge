@@ -757,7 +757,7 @@ mod tests {
         let mut bytes = vec![0; length.into()];
         stream.read_exact(&mut bytes).await.unwrap();
         let message = Message::from_vec(&bytes).unwrap();
-        message.updates()[0].data().to_string()
+        message.updates()[0].data.to_string()
     }
 
     /// A directory of the test's own, deleted at its end.

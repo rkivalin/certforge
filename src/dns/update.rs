@@ -1,52 +1,36 @@
+use std::io;
 use std::net::{SocketAddr, ToSocketAddrs};
-use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use hickory_client::client::{Client, ClientHandle};
+use hickory_proto::op::update_message::{append, delete_by_rdata};
 use hickory_proto::op::{
-    Message, MessageFinalizer, MessageType, OpCode, Query, ResponseCode, UpdateMessage,
+    DnsRequest, DnsRequestOptions, DnsResponse, Message, OpCode, Query, ResponseCode, UpdateMessage,
 };
 use hickory_proto::rr::rdata::tlsa::{CertUsage, Matching, Selector};
 use hickory_proto::rr::rdata::{TLSA, TXT};
-use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
-use hickory_proto::tcp::TcpClientStream;
-use hickory_proto::xfer::{DnsHandle, DnsResponse};
-use tokio::task::JoinHandle;
-
-use hickory_client::{ClientError, ClientErrorKind};
-use hickory_proto::ProtoErrorKind;
+use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType, TSigner};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::time;
 
 use crate::config::{DnsClientConfig, DnsProtocol};
 use crate::dns::tlsa::TlsaRecord;
 use crate::error::{Error, Result};
 
-/// Produce a clear error message from a hickory ClientError.
-fn dns_err(operation: &str, e: ClientError) -> Error {
+/// Produce a clear error message from an error of a connection or a message.
+fn dns_err(operation: &str, e: io::Error) -> Error {
     let detail = match e.kind() {
-        ClientErrorKind::Proto(proto) => match proto.kind() {
-            ProtoErrorKind::Busy => "server busy".into(),
-            ProtoErrorKind::Timeout => "request timed out".into(),
-            ProtoErrorKind::RequestRefused => {
-                "update REFUSED by server (check TSIG key and update policy)".into()
-            }
-            ProtoErrorKind::NoRecordsFound { response_code, .. } => {
-                format!("server responded with {response_code}")
-            }
-            _ => format!("{proto}"),
-        },
-        _ => format!("{e}"),
+        io::ErrorKind::TimedOut => "request timed out".into(),
+        io::ErrorKind::UnexpectedEof => "stream closed".into(),
+        io::ErrorKind::Other => format!("{e}"),
+        _ => format!("io error: {e}"),
     };
     Error::DnsUpdate(format!("{operation}: {detail}"))
 }
 
-fn dns_proto_err(operation: &str, e: hickory_proto::ProtoError) -> Error {
-    dns_err(operation, ClientError::from(e))
-}
-
 /// Check the DNS response code from an update operation.
-/// Hickory doesn't check response codes for updates, so we must do it ourselves.
 fn check_update_response(operation: &str, response: &DnsResponse) -> Result<()> {
-    let code = response.response_code();
+    let code = response.response_code;
     match code {
         ResponseCode::NoError => Ok(()),
         ResponseCode::Refused => Err(Error::DnsUpdate(format!(
@@ -71,17 +55,20 @@ fn check_update_response(operation: &str, response: &DnsResponse) -> Result<()> 
 }
 
 /// DNS update client for RFC 2136 operations.
+///
+/// It signs every message, queries included, as a DNS server can choose its
+/// view by the TSIG key.
 pub struct DnsUpdater {
-    client: Client,
-    _bg: JoinHandle<()>,
+    stream: TcpStream,
+    /// What the server sent and `receive` hasn't returned yet.
+    received: Vec<u8>,
+    signer: TSigner,
+    timeout: Duration,
 }
 
 impl DnsUpdater {
     /// Connect to a DNS server with TSIG authentication.
-    pub async fn connect(
-        config: &DnsClientConfig,
-        signer: Arc<dyn MessageFinalizer>,
-    ) -> Result<Self> {
+    pub async fn connect(config: &DnsClientConfig, signer: TSigner) -> Result<Self> {
         let addr_str = format!("{}:{}", config.server, config.port);
         let addr: SocketAddr = addr_str
             .to_socket_addrs()
@@ -105,30 +92,69 @@ impl DnsUpdater {
         }
     }
 
-    async fn connect_tcp(
-        addr: SocketAddr,
-        signer: Arc<dyn MessageFinalizer>,
-        timeout: Duration,
-    ) -> Result<Self> {
-        let (stream, sender) = TcpClientStream::new::<hickory_proto::runtime::TokioRuntimeProvider>(
-            addr,
-            None,
-            Some(timeout),
-            Default::default(),
-        );
-
-        let (client, bg) = Client::with_timeout(stream, sender, timeout, Some(signer))
+    async fn connect_tcp(addr: SocketAddr, signer: TSigner, timeout: Duration) -> Result<Self> {
+        let connect = async { time::timeout(timeout, TcpStream::connect(addr)).await? };
+        let stream = connect
             .await
-            .map_err(|e| dns_proto_err("TCP connection failed", e))?;
-
-        let bg_handle = tokio::spawn(async move {
-            let _ = bg.await;
-        });
+            .map_err(|e| dns_err("TCP connection failed", e))?;
 
         Ok(Self {
-            client,
-            _bg: bg_handle,
+            stream,
+            received: Vec::new(),
+            signer,
+            timeout,
         })
+    }
+
+    /// Sign a message, send it and return the answer, whose signature is
+    /// checked.
+    async fn send(&mut self, operation: &str, message: Message) -> Result<DnsResponse> {
+        let exchange = async { time::timeout(self.timeout, self.exchange(message)).await? };
+        exchange.await.map_err(|e| dns_err(operation, e))
+    }
+
+    async fn exchange(&mut self, mut message: Message) -> io::Result<DnsResponse> {
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default();
+        let mut verifier = message
+            .finalize(&self.signer, now.as_secs())
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::other("the message has no signature"))?;
+
+        let bytes = message.to_vec().map_err(io::Error::other)?;
+        let mut framed = (bytes.len() as u16).to_be_bytes().to_vec();
+        framed.extend(bytes);
+        self.stream.write_all(&framed).await?;
+
+        loop {
+            let bytes = self.receive().await?;
+            // The answer to a message that timed out can come late.
+            if let Ok(response) = DnsResponse::from_buffer(bytes)
+                && response.id == message.id
+            {
+                return verifier
+                    .verify(response.as_buffer())
+                    .map_err(io::Error::other);
+            }
+        }
+    }
+
+    /// Return the next message from the server. A call that is canceled loses
+    /// nothing of it.
+    async fn receive(&mut self) -> io::Result<Vec<u8>> {
+        loop {
+            if let Some((length, rest)) = self.received.split_first_chunk()
+                && let Some(message) = rest.get(..u16::from_be_bytes(*length).into())
+            {
+                let message = message.to_vec();
+                self.received.drain(..length.len() + message.len());
+                return Ok(message);
+            }
+            if self.stream.read_buf(&mut self.received).await? == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+        }
     }
 
     /// Add a TXT record (for ACME DNS-01 challenge).
@@ -142,14 +168,10 @@ impl DnsUpdater {
         value: &str,
         ttl: u32,
     ) -> Result<()> {
-        let txt = TXT::new(vec![value.to_string()]);
-        let record = Record::from_rdata(name.clone(), ttl, RData::TXT(txt));
+        let record = Record::from_rdata(name.clone(), ttl, txt_to_rdata(value)?);
 
-        let response = self
-            .client
-            .append(record, zone.clone(), false)
-            .await
-            .map_err(|e| dns_err("failed to add TXT record", e))?;
+        let message = append(record.into(), zone.clone(), false, true);
+        let response = self.send("failed to add TXT record", message).await?;
         check_update_response("failed to add TXT record", &response)?;
 
         tracing::debug!(%name, %value, "added TXT record");
@@ -158,14 +180,10 @@ impl DnsUpdater {
 
     /// Delete a specific TXT record (cleanup after ACME challenge).
     pub async fn delete_txt_record(&mut self, zone: &Name, name: &Name, value: &str) -> Result<()> {
-        let txt = TXT::new(vec![value.to_string()]);
-        let record = Record::from_rdata(name.clone(), 0, RData::TXT(txt));
+        let record = Record::from_rdata(name.clone(), 0, txt_to_rdata(value)?);
 
-        let response = self
-            .client
-            .delete_by_rdata(record, zone.clone())
-            .await
-            .map_err(|e| dns_err("failed to delete TXT record", e))?;
+        let message = delete_by_rdata(record.into(), zone.clone(), true);
+        let response = self.send("failed to delete TXT record", message).await?;
         check_update_response("failed to delete TXT record", &response)?;
 
         tracing::debug!(%name, "deleted TXT record");
@@ -184,11 +202,8 @@ impl DnsUpdater {
         let rdata = tlsa_to_rdata(tlsa);
         let record = Record::from_rdata(name.clone(), ttl, rdata);
 
-        let response = self
-            .client
-            .append(record, zone.clone(), false)
-            .await
-            .map_err(|e| dns_err("failed to add TLSA record", e))?;
+        let message = append(record.into(), zone.clone(), false, true);
+        let response = self.send("failed to add TLSA record", message).await?;
         check_update_response("failed to add TLSA record", &response)?;
 
         tracing::debug!(%name, rdata = %tlsa.to_rdata_string(), "added TLSA record");
@@ -203,12 +218,9 @@ impl DnsUpdater {
         records: &[TlsaRecord],
         ttl: u32,
     ) -> Result<()> {
-        let mut message = Message::new();
-        message
-            .set_id(0)
-            .set_message_type(MessageType::Query)
-            .set_op_code(OpCode::Update)
-            .set_recursion_desired(false);
+        let mut message = Message::query();
+        message.metadata.op_code = OpCode::Update;
+        message.metadata.recursion_desired = false;
 
         let mut zone_query = Query::new();
         zone_query
@@ -219,8 +231,8 @@ impl DnsUpdater {
 
         // Delete all existing TLSA records at this name
         let mut delete = Record::update0(name.clone(), 0, RecordType::TLSA);
-        delete.set_dns_class(DNSClass::ANY);
-        message.add_update(delete);
+        delete.dns_class = DNSClass::ANY;
+        message.add_update(delete.into_record_of_rdata());
 
         // Add new records in the same update
         for tlsa in records {
@@ -228,13 +240,7 @@ impl DnsUpdater {
             message.add_update(Record::from_rdata(name.clone(), ttl, rdata));
         }
 
-        use futures_core::Stream;
-        use std::pin::Pin;
-        let mut stream = self.client.send(message);
-        let response = std::future::poll_fn(|cx| Pin::new(&mut stream).poll_next(cx))
-            .await
-            .ok_or_else(|| Error::DnsUpdate("replace TLSA records: no response".into()))?
-            .map_err(|e| dns_err("failed to replace TLSA records", ClientError::from(e)))?;
+        let response = self.send("failed to replace TLSA records", message).await?;
         check_update_response("failed to replace TLSA records", &response)?;
 
         tracing::debug!(%name, count = records.len(), "replaced TLSA records");
@@ -243,30 +249,33 @@ impl DnsUpdater {
 
     /// Query TLSA records at a given name.
     pub async fn query_tlsa(&mut self, name: &Name) -> Result<Vec<TlsaRecord>> {
-        let response = self
-            .client
-            .query(
-                name.clone(),
-                hickory_proto::rr::DNSClass::IN,
-                RecordType::TLSA,
-            )
-            .await
-            .map_err(|e| dns_err("TLSA query failed", e))?;
+        let mut options = DnsRequestOptions::default();
+        options.use_edns = true;
+        let query = Query::query(name.clone(), RecordType::TLSA);
+        let (message, _) = DnsRequest::from_query(query, options).into_parts();
+        let response = self.send("TLSA query failed", message).await?;
 
         let mut records = Vec::new();
-        for record in response.answers() {
-            if let RData::TLSA(tlsa) = record.data() {
+        for record in &response.answers {
+            if let RData::TLSA(tlsa) = &record.data {
                 records.push(TlsaRecord {
-                    usage: tlsa.cert_usage().into(),
-                    selector: tlsa.selector().into(),
-                    matching_type: tlsa.matching().into(),
-                    association_data: tlsa.cert_data().to_vec(),
+                    usage: tlsa.cert_usage.into(),
+                    selector: tlsa.selector.into(),
+                    matching_type: tlsa.matching.into(),
+                    association_data: tlsa.cert_data.clone(),
                 });
             }
         }
 
         Ok(records)
     }
+}
+
+/// Convert the value of a TXT record to hickory RData.
+fn txt_to_rdata(value: &str) -> Result<RData> {
+    TXT::try_from(value.to_string())
+        .map(RData::TXT)
+        .map_err(|e| Error::DnsUpdate(format!("invalid value of a TXT record: {e}")))
 }
 
 /// Convert our TlsaRecord to hickory RData.
@@ -300,35 +309,50 @@ fn tlsa_to_rdata(tlsa: &TlsaRecord) -> RData {
 
 #[cfg(test)]
 mod tests {
-    use hickory_proto::ProtoError;
-    use hickory_proto::op::MessageVerifier;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use hickory_proto::op::{Edns, MessageType, Metadata};
+    use hickory_proto::rr::TSigResponseContext;
+    use hickory_proto::rr::rdata::tsig::TsigAlgorithm;
     use tokio::net::TcpListener;
+    use tokio::task::JoinHandle;
 
     use super::*;
 
     const NAME: &str = "_25._tcp.mail.example.com.";
 
-    /// Leaves the messages unsigned.
-    struct Unsigned;
-
-    impl MessageFinalizer for Unsigned {
-        fn finalize_message(
-            &self,
-            _message: &Message,
-            _current_time: u32,
-        ) -> std::result::Result<(Vec<Record>, Option<MessageVerifier>), ProtoError> {
-            Ok((Vec::new(), None))
-        }
-
-        fn should_finalize_message(&self, _message: &Message) -> bool {
-            false
-        }
+    fn signer(key: &[u8]) -> TSigner {
+        TSigner::new(
+            key.to_vec(),
+            TsigAlgorithm::HmacSha256,
+            name("certforge."),
+            300,
+        )
+        .unwrap()
     }
 
-    /// Connects an updater to a listener that takes one message, answers it
-    /// with no error, and returns it.
-    async fn updater() -> (DnsUpdater, JoinHandle<Message>) {
+    /// The bytes of `answer`, signed with `key` as the answer to a signed
+    /// message, after their length.
+    fn signed(message: &Message, mut answer: Message, key: &[u8]) -> Vec<u8> {
+        let tsig = &message.signature().expect("the message isn't signed").data;
+        let context =
+            TSigResponseContext::new(answer.id, tsig.time, signer(key), tsig.mac.to_vec(), None);
+        let signature = context.sign(&answer.to_vec().unwrap()).unwrap();
+        answer.set_signature(signature);
+        let answer = answer.to_vec().unwrap();
+        [&(answer.len() as u16).to_be_bytes(), answer.as_slice()].concat()
+    }
+
+    /// The bytes of an answer of no error.
+    fn answer(message: &Message, id: u16, key: &[u8]) -> Vec<u8> {
+        let answer = Message::error_msg(id, message.op_code, ResponseCode::NoError);
+        signed(message, answer, key)
+    }
+
+    /// Connects an updater to a listener that takes one message, checks its
+    /// signature, sends the parts that `answer` makes of it one after
+    /// another, and returns it.
+    async fn updater_with(
+        answer: impl FnOnce(&Message) -> Vec<Vec<u8>> + Send + 'static,
+    ) -> (DnsUpdater, JoinHandle<Message>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let received = tokio::spawn(async move {
@@ -336,19 +360,26 @@ mod tests {
             let length = stream.read_u16().await.unwrap();
             let mut bytes = vec![0; length.into()];
             stream.read_exact(&mut bytes).await.unwrap();
+            signer(b"secret")
+                .verify_message_byte(&bytes, None, true)
+                .expect("the message isn't signed with the key");
             let message = Message::from_vec(&bytes).unwrap();
 
-            let answer = Message::error_msg(message.id(), OpCode::Update, ResponseCode::NoError)
-                .to_vec()
-                .unwrap();
-            stream.write_u16(answer.len() as u16).await.unwrap();
-            stream.write_all(&answer).await.unwrap();
+            for part in answer(&message) {
+                stream.write_all(&part).await.unwrap();
+                time::sleep(Duration::from_millis(20)).await;
+            }
             message
         });
-        let updater = DnsUpdater::connect_tcp(address, Arc::new(Unsigned), Duration::from_secs(5))
+        let updater = DnsUpdater::connect_tcp(address, signer(b"secret"), Duration::from_secs(5))
             .await
             .unwrap();
         (updater, received)
+    }
+
+    /// The same with an answer of no error.
+    async fn updater() -> (DnsUpdater, JoinHandle<Message>) {
+        updater_with(|message| vec![answer(message, message.id, b"secret")]).await
     }
 
     fn name(name: &str) -> Name {
@@ -368,7 +399,7 @@ mod tests {
     /// and returns what it does: the class, the TTL and the data of each
     /// record.
     fn updates(message: &Message) -> Vec<(DNSClass, u32, RData)> {
-        assert_eq!(message.op_code(), OpCode::Update);
+        assert_eq!(message.op_code, OpCode::Update);
         assert_eq!(message.zones()[0].name(), &name("example.com."));
         assert_eq!(
             message.prerequisites(),
@@ -378,7 +409,7 @@ mod tests {
         message
             .updates()
             .iter()
-            .map(|r| (r.dns_class(), r.ttl(), r.data().clone()))
+            .map(|r| (r.dns_class, r.ttl, r.data.clone()))
             .collect()
     }
 
@@ -393,7 +424,7 @@ mod tests {
         let message = received.await.unwrap();
         let expected = (DNSClass::IN, 300, tlsa_to_rdata(&record(1)));
         assert_eq!(updates(&message), [expected]);
-        assert_eq!(message.updates()[0].name(), &name(NAME));
+        assert_eq!(message.updates()[0].name, name(NAME));
     }
 
     #[tokio::test]
@@ -410,13 +441,13 @@ mod tests {
             (DNSClass::IN, 300, tlsa_to_rdata(&record(2))),
         ];
         assert_eq!(updates(&message), expected);
-        assert!(message.updates().iter().all(|r| r.name() == &name(NAME)));
+        assert!(message.updates().iter().all(|r| r.name == name(NAME)));
     }
 
     #[tokio::test]
     async fn adds_and_deletes_one_txt_record() {
         let challenge = name("_acme-challenge.mail.example.com.");
-        let value = RData::TXT(TXT::new(vec!["value".into()]));
+        let value = txt_to_rdata("value").unwrap();
 
         let (mut client, received) = updater().await;
         client
@@ -433,5 +464,188 @@ mod tests {
             .unwrap();
         let expected = (DNSClass::NONE, 0, value);
         assert_eq!(updates(&received.await.unwrap()), [expected]);
+    }
+
+    #[tokio::test]
+    async fn signs_a_query_too() {
+        let (mut updater, received) = updater().await;
+        updater.query_tlsa(&name(NAME)).await.unwrap();
+
+        // The listener checked the signature.
+        let message = received.await.unwrap();
+        assert_eq!(message.op_code, OpCode::Query);
+        assert_eq!(message.queries[0].name(), &name(NAME));
+        assert_eq!(message.queries[0].query_type(), RecordType::TLSA);
+    }
+
+    #[tokio::test]
+    async fn sends_each_message_with_the_flags_and_the_edns_of_its_kind() {
+        let zone = name("example.com.");
+        let mut edns = Edns::new();
+        edns.set_max_payload(1232).set_version(0);
+        let check = async |kind: &str, received: JoinHandle<Message>, op_code, expected| {
+            let message = received.await.unwrap();
+            let mut metadata = Metadata::new(message.id, MessageType::Query, op_code);
+            metadata.recursion_desired = op_code == OpCode::Query;
+            assert_eq!(message.metadata, metadata, "the flags of {kind}");
+            assert_eq!(message.edns, expected, "the EDNS record of {kind}");
+        };
+
+        let (mut client, received) = updater().await;
+        client
+            .add_txt_record(&zone, &name(NAME), "value", 60)
+            .await
+            .unwrap();
+        check(
+            "a TXT record added",
+            received,
+            OpCode::Update,
+            Some(edns.clone()),
+        )
+        .await;
+
+        let (mut client, received) = updater().await;
+        client
+            .delete_txt_record(&zone, &name(NAME), "value")
+            .await
+            .unwrap();
+        check(
+            "a TXT record deleted",
+            received,
+            OpCode::Update,
+            Some(edns.clone()),
+        )
+        .await;
+
+        let (mut client, received) = updater().await;
+        client
+            .add_tlsa_record(&zone, &name(NAME), &record(1), 300)
+            .await
+            .unwrap();
+        check(
+            "a TLSA record added",
+            received,
+            OpCode::Update,
+            Some(edns.clone()),
+        )
+        .await;
+
+        let (mut client, received) = updater().await;
+        client
+            .replace_tlsa_records(&zone, &name(NAME), &[record(1)], 300)
+            .await
+            .unwrap();
+        check("a replacement", received, OpCode::Update, None).await;
+
+        let (mut client, received) = updater().await;
+        client.query_tlsa(&name(NAME)).await.unwrap();
+        check("a query", received, OpCode::Query, Some(edns)).await;
+    }
+
+    #[tokio::test]
+    async fn returns_the_tlsa_records_of_the_answer() {
+        let expected = TlsaRecord {
+            usage: 2,
+            selector: 0,
+            matching_type: 1,
+            association_data: vec![7; 32],
+        };
+        let rdata = tlsa_to_rdata(&expected);
+        let (mut updater, _) = updater_with(move |message| {
+            let mut answer = Message::response(message.id, message.op_code);
+            answer.add_answer(Record::from_rdata(name(NAME), 300, rdata));
+            vec![signed(message, answer, b"secret")]
+        })
+        .await;
+        assert_eq!(updater.query_tlsa(&name(NAME)).await.unwrap(), [expected]);
+    }
+
+    #[tokio::test]
+    async fn fails_when_the_server_refuses_an_update() {
+        let refuse = |message: &Message| {
+            let answer = Message::error_msg(message.id, message.op_code, ResponseCode::Refused);
+            vec![signed(message, answer, b"secret")]
+        };
+        let refused = "update REFUSED by server (check TSIG key name, secret, and \
+                       update-policy/allow-update in zone config)";
+        let zone = name("example.com.");
+
+        let (mut updater, _) = updater_with(refuse).await;
+        let error = updater
+            .add_tlsa_record(&zone, &name(NAME), &record(1), 300)
+            .await
+            .expect_err("a refused record counts as added");
+        assert_eq!(
+            error.to_string(),
+            format!("DNS update failed: failed to add TLSA record: {refused}")
+        );
+
+        let (mut updater, _) = updater_with(refuse).await;
+        let error = updater
+            .replace_tlsa_records(&zone, &name(NAME), &[record(1)], 300)
+            .await
+            .expect_err("refused records count as replaced");
+        assert_eq!(
+            error.to_string(),
+            format!("DNS update failed: failed to replace TLSA records: {refused}")
+        );
+    }
+
+    #[tokio::test]
+    async fn takes_its_answer_out_of_what_the_server_sends() {
+        let (mut updater, _) = updater_with(|message| {
+            let late = answer(message, message.id.wrapping_add(1), b"other");
+            let answer = answer(message, message.id, b"secret");
+            let (start, end) = answer.split_at(1);
+            let (middle, end) = end.split_at(20);
+            vec![[&late, start].concat(), middle.to_vec(), end.to_vec()]
+        })
+        .await;
+        updater.query_tlsa(&name(NAME)).await.unwrap();
+        assert!(updater.received.is_empty());
+    }
+
+    /// The error of a query that the server answers with `answer`.
+    async fn error(answer: impl FnOnce(&Message) -> Vec<Vec<u8>> + Send + 'static) -> String {
+        let (mut updater, _) = updater_with(answer).await;
+        updater
+            .query_tlsa(&name(NAME))
+            .await
+            .unwrap_err()
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn refuses_an_answer_signed_with_another_key() {
+        assert_eq!(
+            error(|message| vec![answer(message, message.id, b"other")]).await,
+            "DNS update failed: TLSA query failed: hmac validation failure"
+        );
+    }
+
+    #[tokio::test]
+    async fn says_that_the_server_closed_the_connection() {
+        assert_eq!(
+            error(|_| Vec::new()).await,
+            "DNS update failed: TLSA query failed: stream closed"
+        );
+    }
+
+    #[tokio::test]
+    async fn says_that_the_server_did_not_answer() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let timeout = Duration::from_millis(50);
+        let mut updater = DnsUpdater::connect_tcp(address, signer(b"secret"), timeout)
+            .await
+            .unwrap();
+        assert_eq!(
+            updater
+                .query_tlsa(&name(NAME))
+                .await
+                .unwrap_err()
+                .to_string(),
+            "DNS update failed: TLSA query failed: request timed out"
+        );
     }
 }

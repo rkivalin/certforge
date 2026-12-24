@@ -136,9 +136,11 @@ cargo run -- -c examples/config.toml config-check
   the form of the log (`logging.rs`, and `tests/logging.rs` with files in
   place of the journal's stream), the TLS-ALPN-01 solver
   (`solver/tls_alpn01.rs`, with handshakes on loopback), the dynamic
-  updates that are sent (`dns/update.rs`, to a listener on loopback that
-  takes any), the key that a key rotation keeps between runs (`renew.rs`),
-  `--version`, and the reference, against `doc/` and `examples/config.toml`.
+  updates and queries that are sent, their signature and what is made of
+  the answer (`dns/update.rs`, with a listener on loopback that answers as
+  a test has it), the key that a key rotation keeps between runs
+  (`renew.rs`), `--version`, and the reference, against `doc/` and
+  `examples/config.toml`.
   No test reaches an ACME server or a DNS server, has a CA check a DNS-01
   challenge, runs a hook or `systemd-creds`, which is a program that fails
   in the tests: a change to those is tried against the CA and the DNS
