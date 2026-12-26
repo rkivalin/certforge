@@ -2,9 +2,7 @@
 
 Before it issues a certificate, the CA has certforge prove that it controls
 each of the certificate's domains: it sets a challenge for each, which
-certforge answers with the solver of the domain. A CA may skip this for a
-domain that passed a challenge for the same account not long ago, and
-certforge then presents nothing for it. A solver,
+certforge answers with the solver of the domain. A solver,
 [`[solver.<name>]`](configuration.md#solvername), answers one type of
 challenge:
 
@@ -82,12 +80,9 @@ cert_path = "/etc/certforge/certs/all.pem"
 
 For the domain `mail.example.com`, the CA looks up the TXT record of
 `_acme-challenge.mail.example.com`. certforge adds the value of the
-challenge there through a dynamic update, with a TTL of 60 seconds and
-next to any value that is there already. Once it has done so for each
-domain of the certificate, it waits for
+challenge there through a dynamic update, waits for
 [`propagation_delay`](configuration.md#solvernamepropagation_delay), 5
-seconds by default, and has the CA check. Once the CA has checked them,
-whether or not they passed, it deletes the values that it added.
+seconds by default, has the CA check, and deletes the value again.
 
 The CA asks any of the servers of the zone, so each of them needs the
 record by the end of the delay. A primary that notifies its secondaries of
@@ -153,12 +148,9 @@ its algorithm go into `tsig_key_name` and `tsig_algorithm`.
 ### Wildcards
 
 A wildcard, `*.example.com`, takes DNS-01. Its TXT record is that of the
-name without the wildcard, `_acme-challenge.example.com`, so a
-certificate for `example.com` and `*.example.com` has two values there at
-once, which is fine. HTTP-01 and TLS-ALPN-01 can't validate a wildcard:
-`config-check` takes such a certificate, but the CA offers no such
-challenge for it, and the order fails
-([Troubleshooting](troubleshooting.md#issuing-a-certificate)).
+name without the wildcard, `_acme-challenge.example.com`. HTTP-01 and
+TLS-ALPN-01 can't validate a wildcard: `config-check` takes such a
+certificate, but its order fails.
 
 ### Delegating the challenge name
 
@@ -196,17 +188,10 @@ key_path = "/etc/certforge/keys/web.key"
 cert_path = "/etc/certforge/certs/web.pem"
 ```
 
-certforge writes the record at `_acme-challenge.` and the domain itself,
-and doesn't follow a CNAME there, so the delegation is by NS records, with
-a zone for each name that is validated: `www.example.com` would need
-`_acme-challenge.www.example.com`. A DNS client that has both the zone and
-the delegated one in [`zones`](configuration.md#dnsnamezones) sends the
-record to the delegated one, the longer match.
-
-If `example.com` is signed with DNSSEC, the delegated zone is either
-signed too, with its DS record in `example.com`, or delegated without a DS
-record, as an unsigned zone. A CA that validates DNSSEC, as Let's Encrypt
-does, fails a challenge behind a broken chain.
+The delegation is by NS records, as certforge doesn't follow a CNAME, and
+each name that is validated needs a zone of its own: `www.example.com` would
+need `_acme-challenge.www.example.com`. Where `example.com` is signed with
+DNSSEC, see [A delegation in a signed zone](#a-delegation-in-a-signed-zone).
 
 ## HTTP-01
 
@@ -219,10 +204,8 @@ ways, which a solver chooses with
 
 ### A server of its own
 
-With `listen`, certforge serves the challenges itself, on the addresses
-that it names, and answers anything else with `404`. The server starts at
-the first challenge of a run, answers for every certificate that uses the
-solver, and stops when the run ends:
+With `listen`, certforge serves the challenges itself while it runs, on the
+addresses that it names:
 
 ```toml
 [solver.http]
@@ -232,20 +215,8 @@ listen = "[::]:80"
 
 `[::]:80` takes IPv4 connections too, unless the system has
 `net.ipv6.bindv6only` turned on. Port 80 has to be free while certforge
-runs, so this suits a host without a web server on it, or one whose proxy
-passes `/.well-known/acme-challenge/` on to another port:
-
-```toml
-[solver.http]
-type = "http-01"
-listen = ["[::]:80", "[::]:8080"]
-```
-
-certforge serves on each address that it can bind: on port 8080 behind a
-running proxy, and on port 80 too on a new host whose proxy doesn't run
-yet. When it can't bind any, the certificate fails before the CA checks
-its challenges, with an error that says why for each address
-([Troubleshooting](troubleshooting.md#issuing-a-certificate)).
+runs, so this suits a host without a web server on it, or one [behind a
+proxy](#behind-a-proxy).
 
 ### A web server's directory
 
@@ -268,18 +239,13 @@ location /.well-known/acme-challenge/ {
 }
 ```
 
-certforge writes the files with the mode `0644`, so a web server that runs
-as a user of its own can read them. The directories that it creates have
-the mode that the umask gives, `0755` under systemd. Run by hand with a
-stricter umask, it creates directories that such a web server can't enter.
-
 ## TLS-ALPN-01
 
 The CA connects to port 443 of the addresses of the domain, asks for the
 ALPN protocol `acme-tls/1`, and expects a certificate made for the
 challenge. A solver with [`listen`](configuration.md#solvernamelisten)
 serves it while certforge runs, so port 443 has to be free then, or a proxy
-in front passes the connections that ask for `acme-tls/1` on to it. It
+in front passes the connections on ([Behind a proxy](#behind-a-proxy)). It
 needs no port 80.
 
 ```toml
@@ -288,19 +254,11 @@ type = "tls-alpn-01"
 listen = "[::]:443"
 ```
 
-certforge answers only a connection that asks for `acme-tls/1` and for a
-name with a challenge, and refuses any other. A proxy in front passes the
-TLS connection on as it is, without ending it: the CA has to see the
-certificate that certforge serves.
-
 ## Certificates for IP addresses
 
 An address in [`domains`](configuration.md#certificatedomains), IPv4 or
-IPv6, is validated at the address itself: with HTTP-01, the CA fetches the
-challenge from port 80 of the address, and with TLS-ALPN-01, it connects to
-port 443 of the address and asks for its reverse name, such as
-`1.113.0.203.in-addr.arpa`. The reverse name needs no record in the DNS.
-`config-check` refuses DNS-01 for an address.
+IPv6, is validated at the address itself, with HTTP-01 on port 80 or with
+TLS-ALPN-01 on port 443. It can't have DNS-01.
 
 Let's Encrypt issues certificates for addresses only in its `shortlived`
 profile, whose certificates last about six days, so such a certificate is
@@ -329,3 +287,31 @@ The name in it is validated with HTTP-01 too, so it points at the host. A
 certificate that lasts six days leaves a daily timer only a few runs to
 renew it, and a timer that runs twice a day twice as many ([The systemd
 units](configuration.md#the-systemd-units)).
+
+## Advanced
+
+### A delegation in a signed zone
+
+If `example.com` is signed with DNSSEC, the delegated zone is either
+signed too, with its DS record in `example.com`, or delegated without a DS
+record, as an unsigned zone. A CA that validates DNSSEC, as Let's Encrypt
+does, fails a challenge behind a broken chain.
+
+### Behind a proxy
+
+For HTTP-01, a proxy on port 80 passes `/.well-known/acme-challenge/` on to
+another port:
+
+```toml
+[solver.http]
+type = "http-01"
+listen = ["[::]:80", "[::]:8080"]
+```
+
+certforge serves on each address that it can bind: on port 8080 behind a
+running proxy, and on port 80 too on a new host whose proxy doesn't run
+yet.
+
+For TLS-ALPN-01, a proxy on port 443 passes the connections that ask for
+`acme-tls/1` on to another port as they are, without ending the TLS: the CA
+has to see the certificate that certforge serves.
