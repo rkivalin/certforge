@@ -405,8 +405,9 @@ pub struct CertificateConfig {
 
     /// Whether each renewal makes a new key. `false` keeps the key once it is
     /// made, and with it the TLSA records that depend on the key alone. With a
-    /// DANE block whose `pre_publish` is on, the certificate isn't renewed
-    /// today once its records are published, as `pre_publish` says.
+    /// DANE block whose `pre_publish` is on, the renewal adds the record of the
+    /// new key and leaves the certificate as it is, and the first run after the
+    /// TTL that finds the certificate due issues it with that key.
     #[serde(default)]
     pub rotate_key: bool,
 
