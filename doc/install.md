@@ -55,8 +55,7 @@ On aarch64, the package is `certforge_<version>-1_arm64.deb`. It installs:
 - the systemd units, `certforge.service` and `certforge.timer`;
 - an example configuration, `/etc/certforge/config.toml`, which an upgrade
   doesn't overwrite once it is edited;
-- the directory `/etc/certforge/certs`, which only root may write to, and
-  the state directory, `/var/lib/certforge`, which only root may enter.
+- the directory `/etc/certforge/certs` for the certificates.
 
 The timer stays disabled until it is enabled, since the configuration has
 to be filled in first.
@@ -109,10 +108,7 @@ The tags of the releases are signed with the same key.
 
 ### From source
 
-A build needs Rust and a C compiler, such as gcc. It compiles its own
-AWS-LC, the cryptography that certforge uses, also on a system that has it as
-a library: `AWS_LC_SYS_USE_SYSTEM=1` in the environment of the build links
-that library instead.
+A build needs Rust and a C compiler, such as gcc.
 
 ```sh
 git clone https://github.com/rkivalin/certforge
@@ -122,12 +118,6 @@ cargo build --release --locked
 
 The binary is `target/release/certforge`, and `examples/` has the units
 and the configuration, to install as above.
-`cargo install --path . --root /usr/local` builds and installs the binary
-as `/usr/local/bin/certforge` instead, and the service then needs its
-`ExecStart=` changed in a drop-in ([The systemd
-units](configuration.md#the-systemd-units)). A build from source reports
-the version of `Cargo.toml`, unless `CERTFORGE_VERSION` in the environment
-of the build names another. `certforge --version` prints it.
 
 ## Configuring certforge
 
@@ -146,7 +136,7 @@ it update the record. certforge needs the secret of the key, the value of
 
 ```sh
 cd /etc/certforge
-umask 077
+install -m 0600 /dev/null tsig.key
 ${EDITOR:-vi} tsig.key
 install -d -m 0700 keys
 ```
@@ -195,14 +185,12 @@ Let's Encrypt has its subscriber agreement in its
 [repository](https://letsencrypt.org/repository/).
 
 The file holds the key of the account and the URL of the directory that it
-was registered at, so an account stays at its CA: changing `directory_url`
-doesn't move it. That is why the staging environment has an account file
-of its own here, and the production one will have another.
-`sudo certforge account show` prints the URL of the account. `account create`
-replaces the account of a file that is there, and `account deactivate` can't
-be undone: with `--dry-run` before the command, as in `sudo certforge
---dry-run account deactivate`, they say what they would do and do none of it
-([A dry run](configuration.md#a-dry-run)).
+was registered at, so an account stays at its CA: with `directory_url`
+changed alone, certforge goes on using the old CA. That is why the staging
+environment has an account file of its own here, and the production one will
+have another. `sudo certforge account show` prints the URL of the account.
+`account create` replaces the account of a file that is there, and `account
+deactivate` can't be undone.
 
 ## The first certificate
 
@@ -216,10 +204,8 @@ sudo certforge issue --name mail
 sudo certforge status
 ```
 
-`issue` makes the key, orders the certificate, publishes the TXT record,
-waits for the other servers of the zone to have it, has the CA check it,
-removes it, and writes the certificate and the key, which it logs.
-`status` then shows the certificate:
+`issue` writes the certificate and its key, and `status` then shows the
+certificate:
 
 ```
 Certificate: mail
