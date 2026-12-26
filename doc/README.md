@@ -3,9 +3,10 @@
 certforge is an ACME client for a server that runs systemd. It obtains TLS
 certificates from a certificate authority such as Let's Encrypt and renews
 them from a systemd timer. It answers the challenges of the authority
-itself, through dynamic updates of the DNS or over HTTP. It publishes the TLSA records of DANE for the certificates it renews, keeps
-keys and secrets encrypted as systemd credentials if asked to, and reloads
-the services that use the certificates.
+itself, through dynamic updates of the DNS or over HTTP. It publishes the
+TLSA records of DANE for the certificates it renews, keeps keys and secrets
+encrypted as systemd credentials if asked to, and reloads the services that
+use the certificates.
 
 - [Installing certforge](install.md): what it needs, getting it, the
   configuration, the ACME account, the first certificate and the timer.
@@ -20,5 +21,5 @@ the services that use the certificates.
   is renewed, the files and their permissions, encrypted credentials,
   hooks, failed renewals and backups.
 - [Troubleshooting](troubleshooting.md): the errors and what to do about
-  them, rate limits, the staging environment and the known problems.
+  them, rate limits and the staging environment.
 - [Upgrading](upgrading.md): versions, and what each upgrade asks.
