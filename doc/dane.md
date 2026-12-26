@@ -60,9 +60,7 @@ data come from the certificate as certforge issued it, by the
 [`selector`](configuration.md#certificatedaneselector) and
 [`matching`](configuration.md#certificatedanematching) of the block, whose
 defaults make it a `3 1 1` record: DANE-EE, the public key, its SHA-256
-hash. That is the form that RFC 7672 recommends for SMTP, and the one that
-the rest of this page assumes. certforge publishes no record of the
-certificate of an authority, DANE-TA or PKIX-TA.
+hash. That is the form that RFC 7672 recommends for SMTP.
 
 The DNS server's key needs a grant for the TLSA records of the names, as
 in [Dynamic updates and their
@@ -84,17 +82,15 @@ DNS clients, or for records of different forms.
 ## When the records are published
 
 `renew` and `issue` publish the records of a certificate right after they
-have written it and its key, and before its hooks run, which reload the
-services. A failure to publish is logged as an error,
-`failed to publish DANE TLSA records`, and the renewal goes on: the hooks
-still run, and the run ends with the status 1. A renewal that isn't due
-publishes nothing.
+have written it and its key, and before its hooks reload the services. When
+that fails, the renewal goes on, and the next run doesn't publish them
+either: publish them by hand ([When a renewal
+fails](production.md#when-a-renewal-fails)).
 
 `certforge dane-publish` publishes the records of the certificates as their
 files have them, for a record that failed, or one that was changed by
 other means. With `--dry-run`, it prints them as lines of a zone file
-instead, for a zone that certforge doesn't update. The standard output has
-these lines and nothing else ([The log](configuration.md#the-log)):
+instead, for a zone that certforge doesn't update:
 
 ```sh
 sudo certforge --dry-run dane-publish --name mail
@@ -108,41 +104,19 @@ _25._tcp.mail.example.com. IN TLSA 3 1 1 c791e24744e79d7bbd76de84b8a7940c890b91f
 
 A record of the public key, `spki`, stays the same for as long as the key
 does. certforge keeps the key of a certificate across renewals unless
-[`rotate_key`](configuration.md#certificaterotate_key) is on, so a renewal
-publishes the record that is there already, and nothing changes for a
-client.
+[`rotate_key`](configuration.md#certificaterotate_key) is on, so nothing
+changes for a client.
 
-A record of the whole certificate, `full`, changes with each renewal, at
-the moment the services get the new certificate. A client whose resolver
-still has the old record refuses the new certificate until the TTL runs
-out. Keep to `spki`.
+A new key changes the record, at the moment that the services get the new
+certificate. A client whose resolver still has the old record refuses the
+new certificate until the TTL of that record has passed. That happens at
+each renewal with `rotate_key` alone, and at the renewal after
+[`key_type`](configuration.md#certificatekey_type) changed or the file of
+the key was lost, unless both `rotate_key` and `pre_publish` are on ([Key
+rotation](#key-rotation)).
 
-## Key rotation
-
-With `rotate_key = true`, each renewal makes a new key, and the record
-changes. Published at the renewal, the new record would meet the same
-problem as a `full` one. With
-[`pre_publish = true`](configuration.md#certificatedanepre_publish) in a
-block whose selector is `spki`, certforge publishes the record of the new
-key a TTL ahead instead:
-
-1. At the renewal, it makes the new key, keeps it in the state directory,
-   adds its record next to the old one at each name of the block, and
-   leaves the certificate as it is.
-2. At the first run once the `ttl` of the block has passed, the largest of
-   them if several blocks pre-publish, it issues the certificate with the
-   new key and replaces the records with the new one alone.
-
-Between the two, clients find both records, and the old certificate and
-then the new one each match one of them. With the daily timer, the
-certificate changes a day after the new record appears. Leave
-`dane-publish` alone in between: it publishes the record of the certificate
-on disk in place of both.
-
-When a record can't be added, the renewal fails, and the next run tries
-again with the same key, as it does when the order of the second step
-fails. The copy of the new key in the state directory goes once the
-certificate is issued.
+A record of the whole certificate, `full`, changes in the same way with
+each renewal, and can't be published ahead. Keep to `spki`.
 
 ## Checking the records
 
@@ -169,3 +143,29 @@ says that the record is signed and the chain of trust holds:
 ```sh
 dig +dnssec TLSA _25._tcp.mail.example.com
 ```
+
+## Key rotation
+
+With [`rotate_key = true`](configuration.md#certificaterotate_key), each
+renewal makes a new key. Turn on
+[`pre_publish`](configuration.md#certificatedanepre_publish) with it in each
+DANE block of the certificate, which takes the selector `spki`. certforge
+then publishes the record of the new key a TTL before it uses the key:
+
+1. At the renewal, it makes the new key, adds its record next to the old
+   one at each name of the block, and leaves the certificate as it is.
+2. At the first run once the `ttl` of the block has passed, the largest of
+   them if several blocks pre-publish, it issues the certificate with the
+   new key and replaces the records with the new one alone.
+
+Between the two, clients find both records, and the old certificate and
+then the new one each match one of them. With the daily timer, the
+certificate changes a day after the new record appears.
+
+**Don't run `dane-publish` between the two.** It publishes the record of the
+certificate on disk in place of both, and clients then refuse the new
+certificate until they have its record.
+
+The timer takes the second step only for a certificate that is due. Where
+`issue` began the rotation before that, run `issue` again once the TTL has
+passed.
