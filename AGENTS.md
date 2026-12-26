@@ -18,8 +18,9 @@ It is a single Rust binary (tokio, instant-acme, hickory-dns, rcgen, rustls
 with aws-lc-rs, rsa, zbus). There is no design document: `doc/` is
 the documentation for operators, and a change that they see, such as a
 setting, a command, a file that a run writes or a message that the docs
-quote, changes it in the same commit. `doc/reference.json` is made from the
-code and changes with it, as [The reference](#the-reference) says. A defect
+quote, changes it in the same commit, by the rules of
+[Documentation](#documentation). `doc/reference.json` is made from the code
+and changes with it, as [The reference](#the-reference) says. A defect
 that a release ships with goes into a section "Known problems" at the end
 of `doc/troubleshooting.md`, which the other pages point to where a setting
 has one (`grep -rn known-problems README.md doc/`). There is none now. A
@@ -521,6 +522,39 @@ such as `mail`. The local try-out above uses `localhost` and `127.0.0.1`.
   log, is part of the docs: a change of its words changes the table that
   quotes it.
 
+## Documentation
+
+`doc/` is for an operator who installs, configures, runs and upgrades
+certforge, and who scans a page for what they need. These rules are for the
+text that a change adds or touches:
+
+- A sentence stays if it helps a typical operator to do or to decide
+  something. What nobody acts on is left out, however true it is: how the
+  code works, what an RFC says, or what a message says by itself.
+- A fact is told in one place, and another page has a link to it, with a
+  few words at most.
+- What only a few need, such as an unusual setup, an exact limit, a format
+  or a rare failure, goes under a heading `## Advanced` at the end of its
+  page, before "Known problems" if the page has it, each topic below it
+  with a heading of level 3. There is no page for advanced topics alone.
+- What the tests of [The reference](#the-reference) look for in a page
+  stays there, and every setting keeps its one heading in
+  `doc/configuration.md`, in its section, however rare it is, with what it
+  does, its default and its form. What holds for all settings, such as that
+  `config-check` refuses a wrong value, goes into the introduction of the
+  page, once.
+- `doc/troubleshooting.md` has an error only if its message doesn't say
+  what is wrong and what to do.
+- "What each upgrade asks" in `doc/upgrading.md` lists only what someone
+  has to act on, each in two or three sentences: who has to act, what they
+  do, and how they see that it is done. A change that asks nothing isn't in
+  it.
+- A change gets new text only where the docs would be wrong without it, or
+  would lack what a typical operator needs. The fix of an edge case rarely
+  does.
+- A detail that these rules leave out isn't missing, and a review doesn't
+  ask for it.
+
 ## Commits
 
 Conventional commits: `type(scope): summary`, e.g.
@@ -537,8 +571,9 @@ Conventional commits: `type(scope): summary`, e.g.
 - A change that an operator has to act on when upgrading, such as a
   setting, an argument or a metric that is renamed, has a `!` after its
   type and scope: `build!: require glibc 2.34 or later`. A
-  `BREAKING CHANGE:` footer may say what to do. The notes of the next
-  release list it under Upgrading.
+  `BREAKING CHANGE:` footer may say what to do. `doc/upgrading.md` lists it,
+  and so do the notes of the next release, under Upgrading, if a typical
+  installation has to act on it.
 - Add a brief body only for what would be hard to understand from the diff.
   It doesn't retell the diff or the history of the change.
 - No `Co-Authored-By` or other attribution footer.
