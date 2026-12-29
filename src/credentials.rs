@@ -29,7 +29,7 @@ pub async fn load_secret(
     };
     let contents = std::fs::read(file_path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => Error::CredentialNotFound {
-            name: file_path.display().to_string(),
+            name: what.to_owned(),
             path: file_path.to_path_buf(),
         },
         _ => load_error(what, file_path, e),

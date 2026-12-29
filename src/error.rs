@@ -27,7 +27,9 @@ pub enum Error {
     #[error("solver error: {0}")]
     Solver(String),
 
-    #[error("credential {name} not found at {path}")]
+    /// There is no file at `path` for the secret that `name` says, as in
+    /// "TSIG key".
+    #[error("{name} not found at {path}")]
     CredentialNotFound { name: String, path: PathBuf },
 
     #[error("failed to load the {what} from {path}: {cause}")]

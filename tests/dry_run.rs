@@ -134,7 +134,8 @@ fn leaves_the_account_alone() {
     let output = certforge(path, CONFIG, &deactivate);
     let error = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(1), "{error}");
-    assert!(error.contains("not found at "), "{error}");
+    let missing = format!("Error: ACME account not found at {}\n", file.display());
+    assert!(error.ends_with(&missing), "{error}");
     assert_eq!(files(path), ["config.toml"]);
 
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();

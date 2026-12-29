@@ -54,7 +54,6 @@ the `Error:` that ends the run.
 | `… update REFUSED by server (check TSIG key name, secret, and update-policy/allow-update in zone config)` | The server took the key, but its policy doesn't let the key change that name and type ([Dynamic updates and their keys](challenges.md#dynamic-updates-and-their-keys)). |
 | `… server is not authoritative for this zone (NOTAUTH)` | The server isn't the primary of the zone that certforge sent the update to: check [`server`](configuration.md#dnsnameserver) and [`zone`](configuration.md#dnsnamezone). |
 | `DNS update failed: TCP connection failed: …`, `… request timed out` | The server doesn't answer on TCP at its [`port`](configuration.md#dnsnameport). |
-| `credential … not found at …` | The file of a TSIG secret isn't there. certforge makes the files of the account and of the keys, but not this one. |
 | `failed to load the ACME account from …`, `… the private key from …`, `… the TSIG key from …` | The file is there, but can't be used ([An account or a key that doesn't load](#an-account-or-a-key-that-doesnt-load)). |
 | `certificate error: failed to write certificate to …`, `key error: failed to write key to …` | The path can't be written, as under `/home`, which the service can't reach ([Files and permissions](production.md#files-and-permissions)), or on a full disk. The certificate and the key are as they were. `Device or resource busy` is a file that is a mount of its own: mount its directory instead. |
 

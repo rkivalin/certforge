@@ -128,7 +128,7 @@ fn dane_check_goes_on_past_a_server_that_it_cant_ask() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     let missing = path.join("missing.key").display().to_string();
-    let missing = format!("credential {missing} not found at {missing}");
+    let missing = format!("TSIG key not found at {missing}");
     let refused = "DNS update failed: TCP connection failed: \
                    io error: Connection refused (os error 111)";
     let expected = format!(
