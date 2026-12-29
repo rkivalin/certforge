@@ -281,8 +281,20 @@ async fn dane_check(config: &config::Config, name: Option<&str>) -> anyhow::Resu
             let expected_record = &expected[0];
 
             let dns_config = config.dns_client(&dane_config.dns)?;
-            let signer = dns::tsig::load_tsig_signer(dns_config).await?;
-            let mut querier = dns::update::DnsUpdater::connect(dns_config, signer).await?;
+            let connection = async {
+                let signer = dns::tsig::load_tsig_signer(dns_config).await?;
+                dns::update::DnsUpdater::connect(dns_config, signer).await
+            };
+            let mut querier = match connection.await {
+                Ok(querier) => querier,
+                Err(e) => {
+                    for tlsa_name in &dane_config.names {
+                        println!("  {tlsa_name}: ERROR ({e})");
+                    }
+                    all_ok = false;
+                    continue;
+                }
+            };
 
             for tlsa_name in &dane_config.names {
                 let name = hickory_proto::rr::Name::from_ascii(tlsa_name)

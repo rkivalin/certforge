@@ -59,6 +59,90 @@ fn dane_check_fails_for_a_certificate_that_isnt_there() {
 }
 
 #[test]
+fn dane_check_goes_on_past_a_server_that_it_cant_ask() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let dns = |name: &str, key: &str| {
+        format!(
+            r#"
+            [dns.{name}]
+            server = "127.0.0.1"
+            port = 1
+            zone = "example.com"
+            tsig_key_path = "DIR/{key}"
+            tsig_key_name = "certforge."
+            "#
+        )
+    };
+    let certificate = |name: &str, dns: &str, tlsa_names: &str| {
+        format!(
+            r#"
+            [[certificate]]
+            name = "{name}"
+            domains = ["{name}.example.com"]
+            solver = "web"
+            key_path = "DIR/{name}.key"
+            cert_path = "DIR/cert.pem"
+
+              [[certificate.dane]]
+              dns = "{dns}"
+              names = [{tlsa_names}]
+            "#
+        )
+    };
+    let acme = r#"
+        [acme]
+        account_key_path = "DIR/account.key"
+        contact = ["mailto:admin@example.com"]
+
+        [solver.web]
+        type = "http-01"
+        webroot = "DIR/webroot"
+        "#;
+    let mail = r#""_25._tcp.mail.example.com", "_465._tcp.mail.example.com""#;
+    let text = [
+        acme.to_owned(),
+        dns("keyless", "missing.key"),
+        dns("down", "tsig.key"),
+        certificate("mail", "keyless", mail),
+        certificate("www", "down", r#""_443._tcp.www.example.com""#),
+    ];
+    let config = path.join("config.toml");
+    let text = text.concat().replace("DIR", path.to_str().unwrap());
+    fs::write(&config, text).unwrap();
+    fs::write(path.join("tsig.key"), "c2VjcmV0").unwrap();
+    let names = vec!["mail.example.com".to_owned()];
+    let pem = rcgen::generate_simple_self_signed(names)
+        .unwrap()
+        .cert
+        .pem();
+    fs::write(path.join("cert.pem"), pem).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_certforge"))
+        .arg("--config")
+        .arg(&config)
+        .arg("dane-check")
+        .env_remove("RUST_LOG")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let missing = path.join("missing.key").display().to_string();
+    let missing = format!("credential {missing} not found at {missing}");
+    let refused = "DNS update failed: TCP connection failed: \
+                   io error: Connection refused (os error 111)";
+    let expected = format!(
+        "Certificate: mail\n  \
+           _25._tcp.mail.example.com: ERROR ({missing})\n  \
+           _465._tcp.mail.example.com: ERROR ({missing})\n\n\
+         Certificate: www\n  \
+           _443._tcp.www.example.com: ERROR ({refused})\n\n"
+    );
+    assert_eq!(stdout, expected, "{stderr}");
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+}
+
+#[test]
 fn every_command_refuses_a_name_that_no_certificate_has() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
