@@ -15,9 +15,9 @@ starts. Each run:
    that exist ([Files and permissions](#files-and-permissions));
 2. renews each certificate that has no file yet, that expires within
    [`renew_before_days`](configuration.md#certificaterenew_before_days), 30
-   days by default, or whose names aren't those of its
-   [`domains`](configuration.md#certificatedomains), each with its TLSA
-   records and its inline hooks;
+   days by default, whose names aren't those of its
+   [`domains`](configuration.md#certificatedomains), or which isn't for the
+   key that is in place, each with its TLSA records and its inline hooks;
 3. runs the named hooks that the renewals triggered.
 
 `sudo certforge --dry-run renew` says what the next run would do, and does
@@ -232,8 +232,8 @@ have it sooner, publish the records with
   and on its expiry, also finds a timer that isn't on and a hook that didn't
   reload the service.
 - `sudo certforge status` says `NEEDS RENEWAL` for a certificate whose time
-  has come or whose `domains` changed. After the day's run, that is a
-  certificate that failed, or one whose [key
+  has come, whose `domains` changed or whose key doesn't match. After the
+  day's run, that is a certificate that failed, or one whose [key
   rotation](dane.md#key-rotation) waits for its TLSA records.
 - `sudo certforge dane-check` exits with the status 1 when a TLSA record is
   missing or wrong ([Checking the

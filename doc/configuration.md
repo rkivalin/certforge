@@ -470,10 +470,10 @@ The options come before the command, as in `certforge --dry-run renew`.
 The commands:
 
 - `renew [--name NAME] [--force]`: renews each certificate that has none
-  yet, whose time has come or whose `domains` changed, then runs the hooks
-  that the renewals triggered. `--name` takes one certificate only, and
-  `--force` renews it whether or not its time has come. The timer runs
-  `renew`.
+  yet, whose time has come, whose `domains` changed or whose key doesn't
+  match, then runs the hooks that the renewals triggered. `--name` takes one
+  certificate only, and `--force` renews it whether or not its time has come.
+  The timer runs `renew`.
 - `issue --name NAME`: renews a certificate now, as
   `renew --name NAME --force` does.
 - `status [--name NAME]`: shows each certificate and when it expires, and

@@ -49,8 +49,9 @@ it, in the same commit, and the section with its last entry.
   DNS-01 solver, that no DANE usage names an authority. Each type of a table
   has `deny_unknown_fields`, so that a key that it doesn't have is refused.
 - `renew.rs` is a run of `renew` or `issue`. For each certificate, it
-  decides whether it is due, by its expiry and its names (`certs.rs`), and
-  which key it gets (the one on disk, a new one, or a rotated one, whose
+  decides whether it is due, by its expiry and its names (`certs.rs`) and by
+  the key in place, which it has to be for (`keys.rs`), and which key it
+  gets (the one on disk, a new one, or a rotated one, whose
   TLSA records `pre_publish` publishes a run ahead). A dry run logs the
   rest and stops there. Otherwise it writes a new key beside its place and
   checks that the certificate can be written, so that what can fail on the

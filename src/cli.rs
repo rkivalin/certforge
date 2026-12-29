@@ -53,10 +53,11 @@ pub enum Command {
     /// trigger
     ///
     /// A certificate is due when its file is missing or can't be read, when it
-    /// expires within its `renew_before_days`, or when its names aren't those of
-    /// its `domains`. After trying each of them, it
-    /// exits with 1 when a renewal, the TLSA records of a renewed certificate or
-    /// a hook failed. The next run tries those records and hooks again.
+    /// expires within its `renew_before_days`, when its names aren't those of its
+    /// `domains`, or when it isn't for the key that is in place. After trying
+    /// each of them, it exits with 1 when a renewal, the TLSA records of a
+    /// renewed certificate or a hook failed. The next run tries those records
+    /// and hooks again.
     Renew {
         /// Renew only the certificate of this name; a name that no
         /// certificate has is an error

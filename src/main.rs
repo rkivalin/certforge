@@ -68,7 +68,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 
         Command::Status { name } => {
             let config = config::Config::load(&cli.config)?;
-            print_status(&config, name.as_deref())?;
+            print_status(&config, name.as_deref()).await?;
         }
 
         Command::Issue { name } => {
@@ -176,7 +176,40 @@ async fn account(
     Ok(())
 }
 
-fn print_status(config: &config::Config, name: Option<&str>) -> anyhow::Result<()> {
+/// What `status` says of a certificate whose file it could read.
+async fn describe_status(
+    config: &config::Config,
+    cert_config: &config::CertificateConfig,
+    info: &certs::CertInfo,
+) -> String {
+    if let Some(change) = info.name_change(&cert_config.domains) {
+        format!("NEEDS RENEWAL (domains changed: {change})")
+    } else if info.expires_within_days(cert_config.renew_before_days) {
+        "NEEDS RENEWAL".to_owned()
+    } else if has_other_key(config, cert_config, info).await {
+        "NEEDS RENEWAL (the private key doesn't match)".to_owned()
+    } else {
+        "OK".to_owned()
+    }
+}
+
+/// Whether the file of `key_path` has another key than that of the certificate.
+/// A key that can't be read isn't another, and neither is an encrypted one or one
+/// that certificates share.
+async fn has_other_key(
+    config: &config::Config,
+    cert_config: &config::CertificateConfig,
+    info: &certs::CertInfo,
+) -> bool {
+    if cert_config.key_credential.is_some() || config.shares_key(cert_config) {
+        return false;
+    }
+    let path = cert_config.key_path.as_deref();
+    let key = keys::CertKeyPair::load(None, path, &cert_config.key_type).await;
+    key.and_then(|key| key.fits(info)).is_ok_and(|fits| !fits)
+}
+
+async fn print_status(config: &config::Config, name: Option<&str>) -> anyhow::Result<()> {
     for cert_config in config.certificates_named(name)? {
         println!("Certificate: {}", cert_config.name);
         println!("  Domains: {}", cert_config.domains.join(", "));
@@ -191,13 +224,10 @@ fn print_status(config: &config::Config, name: Option<&str>) -> anyhow::Result<(
                     "  Expires: {} ({days} days)",
                     info.not_after.format("%Y-%m-%d %H:%M UTC")
                 );
-                if let Some(change) = info.name_change(&cert_config.domains) {
-                    println!("  Status: NEEDS RENEWAL (domains changed: {change})");
-                } else if info.expires_within_days(cert_config.renew_before_days) {
-                    println!("  Status: NEEDS RENEWAL");
-                } else {
-                    println!("  Status: OK");
-                }
+                println!(
+                    "  Status: {}",
+                    describe_status(config, cert_config, &info).await
+                );
                 if !info.san.is_empty() {
                     println!("  SANs: {}", info.san.join(", "));
                 }
@@ -351,6 +381,53 @@ mod tests {
     fn version_falls_back_to_the_package_version() {
         if option_env!("CERTFORGE_VERSION").is_none_or(str::is_empty) {
             assert_eq!(VERSION, env!("CARGO_PKG_VERSION"));
+        }
+    }
+
+    #[tokio::test]
+    async fn says_that_a_key_doesnt_match_its_certificate() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mail.key");
+        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let cert = test_ca::issue_for(&["mail.example.com".to_owned()], &pair, 90);
+        let info = certs::CertInfo::from_pem(&cert).unwrap();
+        let other = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+        let other = other.serialize_pem();
+        let mismatch = "NEEDS RENEWAL (the private key doesn't match)";
+        let changed = "NEEDS RENEWAL (domains changed: added imap.example.com; \
+                       removed mail.example.com)";
+        let (plain, encrypted) = ("key_path = PATH\n", "key_credential = \"mail-key\"\n");
+        let both = format!("{encrypted}{plain}");
+        let cases = [
+            ("the key", plain, "mail", pair.serialize_pem(), "OK"),
+            ("another key", plain, "mail", other.clone(), mismatch),
+            ("no key", plain, "mail", "broken".to_owned(), "OK"),
+            ("an encrypted key", encrypted, "mail", other.clone(), "OK"),
+            ("a file that isn't used", &both, "mail", other.clone(), "OK"),
+            ("a key that is shared", plain, "mail", other.clone(), "OK"),
+            ("another name", plain, "imap", other, changed),
+        ];
+        for (what, settings, name, contents, expected) in cases {
+            fs::write(&path, contents).unwrap();
+            let settings = settings.replace("PATH", &format!("{path:?}"));
+            let table = |certificate: &str| {
+                format!(
+                    "[[certificate]]\nname = \"{certificate}\"\n\
+                     domains = [\"{name}.example.com\"]\n{settings}\
+                     cert_path = \"{certificate}.pem\"\n"
+                )
+            };
+            let mut text = format!(
+                "[acme]\naccount_key_path = \"account.key\"\n\
+                 contact = [\"mailto:admin@example.com\"]\n{}",
+                table("mail")
+            );
+            if what == "a key that is shared" {
+                text += &table("www");
+            }
+            let config: config::Config = toml::from_str(&text).unwrap();
+            let status = describe_status(&config, &config.certificates[0], &info).await;
+            assert_eq!(status, expected, "{what}");
         }
     }
 

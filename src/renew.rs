@@ -473,11 +473,13 @@ async fn prepare_renewal<'a>(
         }
         if let Some(change) = change {
             tracing::info!(name = %cert_config.name, %change, "domains changed, renewing");
-        } else if !cert.expires_within_days(cert_config.renew_before_days) {
+        } else if cert.expires_within_days(cert_config.renew_before_days) {
+            tracing::info!(name = %cert_config.name, days_remaining = days, "certificate expiring soon, renewing");
+        } else if has_other_key(config, cert_config, &cert).await {
+            tracing::info!(name = %cert_config.name, "the private key doesn't match the certificate, renewing");
+        } else {
             tracing::info!(name = %cert_config.name, days_remaining = days, "certificate does not need renewal");
             return Ok(Preparation::NotDue);
-        } else {
-            tracing::info!(name = %cert_config.name, days_remaining = days, "certificate expiring soon, renewing");
         }
     }
 
@@ -557,6 +559,21 @@ async fn prepare_renewal<'a>(
         cert_attributes,
         staged_key,
     }))))
+}
+
+/// Whether the key in place is another than that of the certificate in place.
+/// A key that doesn't load isn't, which a warning says. Neither is one that
+/// certificates share: a renewal of one of them would make the others due.
+async fn has_other_key(config: &Config, cert_config: &CertificateConfig, cert: &CertInfo) -> bool {
+    if config.shares_key(cert_config) {
+        tracing::debug!(name = %cert_config.name, "not checking the private key, which another certificate has too");
+        return false;
+    }
+    let fits = load_key(cert_config).await.and_then(|key| key.fits(cert));
+    fits.map(|fits| !fits).unwrap_or_else(|e| {
+        tracing::warn!(name = %cert_config.name, error = %e, "can't check the private key of the certificate");
+        false
+    })
 }
 
 /// The certificate that an earlier run kept, if there is one to use. One that
@@ -1073,9 +1090,8 @@ fn install(
 /// one. When the certificate can't follow, the old key comes back.
 ///
 /// A run that is killed between the two leaves the new key with the old
-/// certificate, which is mostly still due, so that the next run mends the
-/// pair. The other way around, nothing would be due for weeks, and the key of
-/// the new certificate would be lost.
+/// certificate, which makes the certificate due, so that the next run mends the
+/// pair. The other way around, the key of the new certificate would be lost.
 fn put_in_place(
     key: Option<(Staged, Existing)>,
     cert: Staged,
@@ -2777,6 +2793,77 @@ pre_publish = true
         assert_eq!(error.as_deref(), Some("1 failed: the renewal of mail"));
         assert_eq!(ca.requests(), 0);
         assert_eq!(kept(directory), ["mail.pem"], "its key may load again");
+    }
+
+    #[tokio::test]
+    async fn renews_a_certificate_whose_key_is_another() {
+        let rotates = format!("{MAIL}rotate_key = true\n");
+        for table in [MAIL, &rotates] {
+            let directory = tempfile::tempdir().unwrap();
+            let directory = directory.path();
+            let config = config(directory, table);
+            let (key, cert) = (directory.join("mail.key"), directory.join("mail.pem"));
+            let ca = TestCa::default();
+            issue(&ca, &config, directory).await;
+
+            let other = CertKeyPair::generate(&KeyType::EcdsaP256).unwrap().to_pem();
+            fs::write(&key, &other).unwrap();
+            for run in ["the key is another", "it is mended"] {
+                assert_eq!(renew(&ca, &config, directory).await, None, "{run}");
+                assert_eq!(ca.orders().len(), 2, "{run}");
+                assert_eq!(spki_of_key(&key), spki_of_cert(&cert), "{run}");
+            }
+            let kept = fs::read_to_string(&key).unwrap() == other;
+            assert_eq!(kept, table == MAIL, "the key that is there is used again");
+        }
+    }
+
+    #[tokio::test]
+    async fn orders_once_for_certificates_that_share_a_key_file() {
+        let rotates = "rotate_key = true\n";
+        for (one, two) in [
+            (rotates, rotates),
+            (rotates, ""),
+            ("", rotates),
+            ("", "key_type = \"ecdsa-p384\"\n"),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let directory = directory.path();
+            let tables = [("one", one), ("two", two)].map(|(name, settings)| {
+                let table = certificate_table(name, settings);
+                table.replace(&format!("{name}.key"), "shared.key")
+            });
+            let config = config(directory, &tables.concat());
+            let ca = TestCa::default();
+            for run in 1..=5 {
+                assert_eq!(renew(&ca, &config, directory).await, None);
+                let orders = ca.orders().len();
+                assert_eq!(orders, 2, "{one:?} and {two:?}: orders after run {run}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn orders_nothing_for_a_key_that_doesnt_load() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let key = directory.join("mail.key");
+        let ca = TestCa::default();
+        issue(&ca, &config(directory, MAIL), directory).await;
+        let encrypted = MAIL.replace("key_path", "key_credential");
+        // `systemd-creds` fails in the tests.
+        for table in [&encrypted, MAIL] {
+            if table == MAIL {
+                fs::write(&key, "not a key").unwrap();
+            }
+            let config = config(directory, table);
+            assert_eq!(renew(&ca, &config, directory).await, None, "{table}");
+        }
+        fs::remove_file(&key).unwrap();
+        let config = config(directory, MAIL);
+        assert_eq!(renew(&ca, &config, directory).await, None, "without a key");
+        assert!(!key.exists());
+        assert_eq!(ca.orders().len(), 1);
     }
 
     #[tokio::test]

@@ -735,6 +735,18 @@ impl Config {
         }
     }
 
+    /// Whether another certificate has its key in the same file as
+    /// `certificate`, by the paths as they are written.
+    pub fn shares_key(&self, certificate: &CertificateConfig) -> bool {
+        let same = |one: &Option<PathBuf>, other: &Option<PathBuf>| one.is_some() && one == other;
+        let mut others = self.certificates.iter();
+        others.any(|other| {
+            other.name != certificate.name
+                && (same(&other.key_path, &certificate.key_path)
+                    || same(&other.key_credential, &certificate.key_credential))
+        })
+    }
+
     /// Look up a DNS client config by name.
     pub fn dns_client(&self, name: &str) -> Result<&DnsClientConfig> {
         self.dns
@@ -1506,6 +1518,34 @@ solver = "dns"
         assert_eq!(dns.all_zones(), vec!["example.com", "example.net"]);
         assert_eq!(dns.find_zone("host.example.net"), Some("example.net"));
         assert_eq!(dns.find_zone("host.example.com"), Some("example.com"));
+    }
+
+    #[test]
+    fn finds_the_certificates_that_share_a_key_file() {
+        let table = |name: &str, keys: &str| {
+            format!(
+                "[[certificate]]\nname = \"{name}\"\ndomains = [\"{name}.example.com\"]\n\
+                 cert_path = \"{name}.pem\"\n{keys}\n"
+            )
+        };
+        let tables = [
+            table("a", "key_path = \"one\""),
+            table("b", "key_path = \"one\"\nkey_credential = \"two\""),
+            table("c", "key_credential = \"two\""),
+            table("d", "key_credential = \"one\""),
+            table("e", "key_path = \"two\""),
+        ];
+        let config: Config = toml::from_str(&format!(
+            "[acme]\naccount_key_path = \"account.key\"\n\
+             contact = [\"mailto:admin@example.com\"]\n{}",
+            tables.concat()
+        ))
+        .unwrap();
+        let shares = config
+            .certificates
+            .iter()
+            .map(|each| config.shares_key(each));
+        assert_eq!(shares.collect::<Vec<_>>(), [true, true, true, false, false]);
     }
 
     #[test]
