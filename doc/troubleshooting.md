@@ -48,7 +48,7 @@ the `Error:` that ends the run.
 | `ACME error: order became invalid`, `… order still pending after max retries`, `… the authorization for … is invalid`, `… is expired` and the like | The order can't be used any more, or the CA took more than a minute to check the challenges. The next run makes another order. |
 | `ACME error: no http-01 challenge for *.example.com` | The CA doesn't offer that challenge for that domain: a wildcard needs DNS-01, and an address HTTP-01 or TLS-ALPN-01 ([Challenges](challenges.md)). |
 | `ACME error: API error: … (urn:ietf:params:acme:error:rateLimited)` | A [rate limit](#rate-limits) of the CA. |
-| `ACME error: client error (Connect)` | certforge got no connection to the CA at [`directory_url`](configuration.md#acmedirectory_url): the network, a wrong URL, or a CA whose certificate the system doesn't trust. |
+| `ACME error: client error (Connect): invalid peer certificate: UnknownIssuer` | The system doesn't trust the certificate of the CA's own server at [`directory_url`](configuration.md#acmedirectory_url). For a private CA, add its root certificate to those that the system trusts, or name it in [`SSL_CERT_FILE`](configuration.md#the-environment). |
 | `solver error: HTTP-01 failed to bind any address: …`, `… TLS-ALPN-01 failed to bind any address: …` | `Address already in use` is another program on the port, such as a web server: use a [`webroot`](challenges.md#a-web-servers-directory), or have the proxy pass the challenges on to another port ([Behind a proxy](challenges.md#behind-a-proxy)). |
 | `… to support truncated HMACs with TSIG` | The DNS server refused the TSIG signature: the name, the secret or the algorithm of the key differs from the server's, which BIND logs as `tsig verify failure`. The message speaks of truncated HMACs whatever the cause. |
 | `… update REFUSED by server (check TSIG key name, secret, and update-policy/allow-update in zone config)` | The server took the key, but its policy doesn't let the key change that name and type ([Dynamic updates and their keys](challenges.md#dynamic-updates-and-their-keys)). |
@@ -87,7 +87,7 @@ for a key. The message names the file and, after it, the cause:
 | The cause | What it means |
 | --------- | ------------- |
 | `systemd-creds decrypt failed: …` | The credential was encrypted on another host, or under another file name, or the TPM2 chip that it needs doesn't answer ([Encrypted credentials](production.md#encrypted-credentials)). |
-| `ACME error: client error (Connect)` | The file is fine, but certforge can't reach the CA of the account. The next run tries again. |
+| `ACME error: client error (Connect): …` | The file is fine, but certforge got no connection to the CA of the account, for the reason that follows. The next run tries again. |
 | `key error: invalid ECDSA P-256 key: …`, `… invalid RSA 2048 key: …` and the like | The file isn't a private key in PKCS #8 of a [type](configuration.md#certificatekey_type) that certforge can use: an RSA key of another size, such as 3072 bits, isn't either. |
 
 For a file that is broken for good, there are two ways out:

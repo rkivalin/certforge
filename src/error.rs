@@ -2,8 +2,10 @@ use std::path::PathBuf;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("ACME error: {0}")]
-    Acme(#[from] instant_acme::Error),
+    /// An error of a request to the CA. Its message has the causes, so it has
+    /// no source to print after it.
+    #[error("ACME error: {}", with_causes(.0))]
+    Acme(instant_acme::Error),
 
     #[error("DNS update failed: {0}")]
     DnsUpdate(String),
@@ -53,6 +55,27 @@ pub enum Error {
 
     #[error(transparent)]
     Other(#[from] anyhow::Error),
+}
+
+impl From<instant_acme::Error> for Error {
+    fn from(error: instant_acme::Error) -> Self {
+        Self::Acme(error)
+    }
+}
+
+/// The message of an error followed by those of its causes. A cause that ends
+/// the message already isn't repeated.
+pub fn with_causes(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        let text = error.to_string();
+        if !message.ends_with(&text) {
+            message = format!("{message}: {text}");
+        }
+        cause = error.source();
+    }
+    message
 }
 
 fn names(known: &[String]) -> String {

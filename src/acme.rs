@@ -11,7 +11,7 @@ use tokio::time;
 use crate::certs::canonical;
 use crate::config::AcmeConfig;
 use crate::credentials;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, with_causes};
 use crate::files::{Attributes, Existing};
 use crate::permissions::KEY_MODE;
 
@@ -168,7 +168,7 @@ async fn invalid_order(order: &mut Order) -> Error {
         let auth = match auth {
             Ok(auth) => auth,
             Err(e) => {
-                tracing::warn!(error = %e, "failed to read an authorization of the invalid order");
+                tracing::warn!(error = %with_causes(&e), "failed to read an authorization of the invalid order");
                 continue;
             }
         };
@@ -469,13 +469,23 @@ impl AcmeClient {
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error as _;
     use std::fs;
+    use std::sync::Arc;
 
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use rustls::ServerConfig;
+    use rustls::crypto::aws_lc_rs;
+    use rustls_pki_types::PrivatePkcs8KeyDer;
     use serde_json::json;
+    use tokio::net::TcpListener;
     use tokio::runtime::Builder;
+    use tokio_rustls::TlsAcceptor;
 
     use super::*;
     use crate::logging::tests::logged;
+    use crate::solver::tls_alpn01::tests::free_address;
     use crate::test_ca::TestCa;
 
     fn config(settings: &str) -> AcmeConfig {
@@ -501,6 +511,74 @@ mod tests {
         assert_eq!(first.account().id(), second.account().id());
         assert_eq!(ca.accounts(), 1);
         assert_eq!(fs::read(&path).unwrap(), written);
+    }
+
+    /// Has the port of `listener` answer with TLS, and a certificate for
+    /// `127.0.0.1` that no authority signs.
+    async fn serve_self_signed(listener: TcpListener) {
+        let names = vec!["127.0.0.1".to_owned()];
+        let certified = rcgen::generate_simple_self_signed(names).unwrap();
+        let key = PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der());
+        let provider = Arc::new(aws_lc_rs::default_provider());
+        let server = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![certified.cert.der().clone()], key.into())
+            .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(server));
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let _ = acceptor.accept(stream).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn says_why_the_connection_to_the_ca_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("root.pem");
+        let mut authority = rcgen::CertificateParams::default();
+        authority.distinguished_name = rcgen::DistinguishedName::new();
+        let authority = authority.self_signed(&rcgen::KeyPair::generate().unwrap());
+        fs::write(&root, authority.unwrap().pem()).unwrap();
+        let builder = || Account::builder_with_root(&root);
+
+        let refusing = free_address(3);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let untrusted = listener.local_addr().unwrap();
+        tokio::spawn(serve_self_signed(listener));
+
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = URL_SAFE_NO_PAD.encode(key.serialize_der());
+        for (address, cause) in [
+            (
+                refusing,
+                "tcp connect error: Connection refused (os error 111)",
+            ),
+            (untrusted, "invalid peer certificate: UnknownIssuer"),
+        ] {
+            let url = format!("https://{address}/dir");
+            let path = directory.path().join(format!("{}.key", address.port()));
+            let mut config = config(&format!("account_key_path = {path:?}"));
+            config.directory_url = url.clone();
+            let expected = format!("ACME error: client error (Connect): {cause}");
+
+            let registered = AcmeClient::new(&config, &builder).await.err().unwrap();
+            assert_eq!(registered.to_string(), expected, "without an account");
+            assert!(
+                registered.source().is_none(),
+                "the end of a run prints the causes again"
+            );
+
+            let account = json!({ "id": "1", "key_pkcs8": key, "directory": url });
+            fs::write(&path, account.to_string()).unwrap();
+            let loaded = AcmeClient::new(&config, &builder).await.err().unwrap();
+            let path = path.display();
+            assert_eq!(
+                loaded.to_string(),
+                format!("failed to load the ACME account from {path}: {expected}")
+            );
+        }
     }
 
     #[tokio::test]

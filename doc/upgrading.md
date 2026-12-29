@@ -60,8 +60,8 @@ An upgrade from `1.91` or older:
   load](troubleshooting.md#an-account-or-a-key-that-doesnt-load)).
 - **A CA whose own certificate comes from emSign may be refused**, as the
   private keys of some of emSign's intermediate authorities are known. `sudo
-  certforge account show` then fails with `client error (Connect)` after the
-  upgrade. Use another CA: write its
+  certforge account show` then fails with an error that has `CertDistrusted`
+  in it after the upgrade. Use another CA: write its
   [`directory_url`](configuration.md#acmedirectory_url), and give it an
   [`account_key_path`](configuration.md#acmeaccount_key_path) of its own.
 
