@@ -94,10 +94,12 @@ it, in the same commit, and the section with its last entry.
   cross-compiled on the build machine, its archives, and the `.deb` and
   Arch packages that `release/nfpm.yaml` describes, with the maintainer
   scripts of the `.deb` in `release/deb/`. It runs the tests again in the
-  release build, on the build machine's platform only, so its build stage
-  copies `tests/` too, and `doc/`, `examples/` and `README.md`, which the
-  tests of the reference read, and `.dockerignore` lets in only what the
-  Dockerfile copies.
+  release build, on the build machine's platform only, once it has copied
+  the binary of `cargo build` for the release: `cargo test` builds the
+  binary anew, with the features of the dev-dependencies. Its build stage
+  copies `tests/` for them, and `doc/`, `examples/` and `README.md`, which
+  the tests of the reference read, and `.dockerignore` lets in only what
+  the Dockerfile copies.
   `release/publish.sh` builds a release with it and publishes it, with the
   platforms that `release/publish.conf` names.
 - `.cargo/config.toml` has every build in the checkout, that of the

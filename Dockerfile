@@ -51,11 +51,13 @@ linker=$arch-linux-gnu-gcc
 export "CARGO_TARGET_$( printf '%s\n' "$target" | tr a-z- A-Z_ )_LINKER=$linker"
 export "CC_$( printf '%s\n' "$target" | tr - _ )=$linker"
 cargo build --release --locked --target "$target"
+# Before the tests, whose run puts a binary with the features of the
+# dev-dependencies in its place.
+mkdir /out
+cp "target/$target/release/certforge" /out/certforge
 if [ "$TARGETARCH" = "$BUILDARCH" ]; then
   cargo test --release --locked --target "$target"
 fi
-mkdir /out
-cp "target/$target/release/certforge" /out/certforge
 EOF
 # What the packages depend on: the libraries the binary loads, and the newest
 # version of glibc's symbols that it uses.
