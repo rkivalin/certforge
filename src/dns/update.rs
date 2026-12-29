@@ -247,13 +247,21 @@ impl DnsUpdater {
         Ok(())
     }
 
-    /// Query TLSA records at a given name.
+    /// Query TLSA records at a given name. There are none at a name that
+    /// doesn't exist, and any other error code of the answer is an error.
     pub async fn query_tlsa(&mut self, name: &Name) -> Result<Vec<TlsaRecord>> {
         let mut options = DnsRequestOptions::default();
         options.use_edns = true;
         let query = Query::query(name.clone(), RecordType::TLSA);
         let (message, _) = DnsRequest::from_query(query, options).into_parts();
         let response = self.send("TLSA query failed", message).await?;
+        let code = response.response_code;
+        if !matches!(code, ResponseCode::NoError | ResponseCode::NXDomain) {
+            let mnemonic = format!("{code:?}").to_uppercase();
+            return Err(Error::DnsUpdate(format!(
+                "TLSA query failed: server responded with {mnemonic} ({code})"
+            )));
+        }
 
         let mut records = Vec::new();
         for record in &response.answers {
@@ -558,6 +566,31 @@ mod tests {
         })
         .await;
         assert_eq!(updater.query_tlsa(&name(NAME)).await.unwrap(), [expected]);
+    }
+
+    #[tokio::test]
+    async fn tells_an_answer_that_is_an_error_from_one_without_records() {
+        let answered = async |code: ResponseCode| {
+            let (mut updater, _) = updater_with(move |message| {
+                let answer = Message::error_msg(message.id, message.op_code, code);
+                vec![signed(message, answer, b"secret")]
+            })
+            .await;
+            let records = updater.query_tlsa(&name(NAME)).await;
+            records.map_err(|error| error.to_string())
+        };
+        for code in [ResponseCode::NoError, ResponseCode::NXDomain] {
+            assert_eq!(answered(code).await, Ok(Vec::new()), "{code:?}");
+        }
+        for (code, expected) in [
+            (ResponseCode::ServFail, "SERVFAIL (Server Failure)"),
+            (ResponseCode::Refused, "REFUSED (Query Refused)"),
+            (ResponseCode::NotAuth, "NOTAUTH (Not authorized)"),
+        ] {
+            let message =
+                format!("DNS update failed: TLSA query failed: server responded with {expected}");
+            assert_eq!(answered(code).await, Err(message), "{code:?}");
+        }
     }
 
     #[tokio::test]
