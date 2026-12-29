@@ -15,8 +15,8 @@ on need on top of that.
   which systemd has from version 250 on.
 - **A certificate authority that speaks ACME** (RFC 8555), such as Let's
   Encrypt, reached over HTTPS. certforge checks its certificate against
-  the authorities that the system trusts, which the package
-  `ca-certificates` brings on Debian and Ubuntu.
+  the authorities that the system trusts. On Debian and Ubuntu they come
+  with the package `ca-certificates`, which the `.deb` depends on.
 - **A way to answer the challenges of the CA** for each name of a
   certificate ([Challenges](challenges.md)):
   - for DNS-01, which wildcards need, the primary DNS server of the zone,

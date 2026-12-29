@@ -61,6 +61,7 @@ overrides:
       - libc6 (>= ${GLIBC})
       - libgcc-s1
       - init-system-helpers (>= 1.54~)
+      - ca-certificates
     scripts:
       postinstall: release/deb/postinst
       preremove: release/deb/prerm
