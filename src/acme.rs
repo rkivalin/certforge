@@ -346,8 +346,9 @@ impl AcmeClient {
             }
 
             let challenge = auth.challenge(desired.clone()).ok_or_else(|| {
+                let name = type_name(&desired);
                 Error::Acme(instant_acme::Error::Other(
-                    format!("no {desired:?} challenge for {identifier}").into(),
+                    format!("no {name} challenge for {identifier}").into(),
                 ))
             })?;
 
@@ -520,6 +521,29 @@ mod tests {
             "ACME error: the CA asks to validate *.example.com, \
              which isn't among the domains"
         );
+    }
+
+    #[tokio::test]
+    async fn names_the_type_of_a_challenge_that_the_ca_doesnt_offer() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("account.key");
+        let config = config(&format!("account_key_path = {path:?}"));
+        let ca = TestCa::default();
+        let client = AcmeClient::new(&config, &|| ca.builder()).await.unwrap();
+        let names = ["*.example.com".to_owned()];
+        for (challenge_type, name) in [
+            (ChallengeType::Http01, "http-01"),
+            (ChallengeType::TlsAlpn01, "tls-alpn-01"),
+        ] {
+            let mut order = client.create_order(&names, None).await.unwrap();
+            let types = [("*.example.com", challenge_type)];
+            let result = AcmeClient::collect_challenges(&mut order, &types).await;
+            let error = result.err().expect("a wildcard has a challenge but DNS-01");
+            assert_eq!(
+                error.to_string(),
+                format!("ACME error: no {name} challenge for *.example.com")
+            );
+        }
     }
 
     #[tokio::test]
