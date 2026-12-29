@@ -2,9 +2,11 @@ use std::net::IpAddr;
 use std::path::Path;
 use std::time::Duration;
 
+use hyper::Uri;
 use instant_acme::{
     Account, AccountBuilder, AccountCredentials, AuthorizationHandle, AuthorizationStatus,
-    Authorizations, ChallengeType, Identifier, NewAccount, NewOrder, Order, OrderStatus, Problem,
+    Authorizations, ChallengeType, Identifier, Key, NewAccount, NewOrder, Order, OrderStatus,
+    Problem,
 };
 use tokio::time;
 
@@ -50,7 +52,22 @@ pub fn account_path(config: &AcmeConfig) -> &Path {
 /// What the errors of loading the account call it.
 const WHAT: &str = "ACME account";
 
-/// Reads the file of the account.
+/// Checks what instant-acme needs of the file of an account before its first
+/// request, with the errors that it has for it.
+fn check(credentials: &AccountCredentials) -> std::result::Result<(), instant_acme::Error> {
+    Key::from_pkcs8_der(credentials.private_key().clone_key())?;
+    let fields = serde_json::to_value(credentials)?;
+    match fields["directory"].as_str() {
+        Some(url) => {
+            url.parse::<Uri>()?;
+        }
+        None if fields["urls"].is_null() => return Err("no server URLs found".into()),
+        None => {}
+    }
+    Ok(())
+}
+
+/// Reads the file of the account. One that instant-acme can't use is an error.
 async fn load_credentials(config: &AcmeConfig) -> Result<AccountCredentials> {
     let data = credentials::load_secret(
         WHAT,
@@ -58,8 +75,11 @@ async fn load_credentials(config: &AcmeConfig) -> Result<AccountCredentials> {
         config.account_key_path.as_deref(),
     )
     .await?;
-    serde_json::from_slice(&data)
-        .map_err(|e| credentials::load_error(WHAT, account_path(config), e))
+    let path = account_path(config);
+    let credentials =
+        serde_json::from_slice(&data).map_err(|e| credentials::load_error(WHAT, path, e))?;
+    check(&credentials).map_err(|e| credentials::load_error(WHAT, path, Error::Acme(e)))?;
+    Ok(credentials)
 }
 
 /// The URL that the CA knows the account by. Reads its file and asks the CA
@@ -215,7 +235,7 @@ impl AcmeClient {
 
     /// Whether there is an account that [`AcmeClient::new`] would load rather
     /// than register one. Reads its file and asks the CA nothing. An account
-    /// that can't be read is an error.
+    /// whose file can't be used is an error.
     pub async fn has_account(config: &AcmeConfig) -> Result<bool> {
         match load_credentials(config).await {
             Ok(_) => Ok(true),
@@ -846,6 +866,59 @@ mod tests {
         );
         assert_eq!(fs::read(path).ok(), before, "the file is as it was");
         assert_eq!(ca.accounts(), registered, "no account is registered");
+    }
+
+    #[tokio::test]
+    async fn finds_a_damaged_account_without_the_ca() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("account.key");
+        let config = config(&format!("account_key_path = {path:?}"));
+        let ca = TestCa::default();
+        AcmeClient::new(&config, &|| ca.builder()).await.unwrap();
+        let sound: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(AcmeClient::has_account(&config).await.unwrap());
+
+        // One that instant-acme wrote before it kept the URL of the directory.
+        let mut old = sound.clone();
+        old["directory"] = json!(null);
+        old["urls"] = json!({ "newNonce": "n", "newAccount": "a", "newOrder": "o" });
+        fs::write(&path, old.to_string()).unwrap();
+        assert!(AcmeClient::has_account(&config).await.unwrap());
+
+        let requests = ca.requests();
+        for (field, value, cause) in [
+            ("key_pkcs8", json!("AAAA"), "invalid key bytes"),
+            (
+                "directory",
+                json!(null),
+                "missing data: no server URLs found",
+            ),
+            (
+                "directory",
+                json!("https://ca.test dir"),
+                "invalid URI: invalid uri character",
+            ),
+        ] {
+            let mut damaged = sound.clone();
+            damaged[field] = value;
+            fs::write(&path, damaged.to_string()).unwrap();
+            let expected = format!(
+                "failed to load the ACME account from {}: ACME error: {cause}",
+                path.display()
+            );
+            for (run, error) in [
+                ("a dry run", AcmeClient::has_account(&config).await.err()),
+                ("a dry run of deactivate", account_id(&config).await.err()),
+                (
+                    "a real run",
+                    AcmeClient::new(&config, &|| ca.builder()).await.err(),
+                ),
+            ] {
+                let error = error.unwrap_or_else(|| panic!("{run} takes a damaged {field}"));
+                assert_eq!(error.to_string(), expected, "{run}");
+            }
+        }
+        assert_eq!(ca.requests(), requests, "the CA is asked");
     }
 
     #[tokio::test]

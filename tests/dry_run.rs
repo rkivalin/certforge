@@ -60,6 +60,14 @@ fn certforge(directory: &Path, text: &str, arguments: &[&str]) -> Output {
         .unwrap()
 }
 
+/// The file of an account whose key is `key`.
+fn account(key: &[u8]) -> String {
+    let key = URL_SAFE_NO_PAD.encode(key);
+    format!(
+        r#"{{"id":"https://127.0.0.1:1/account/7","key_pkcs8":"{key}","directory":"https://127.0.0.1:1/dir"}}"#
+    )
+}
+
 /// The names of the files in `directory`.
 fn files(directory: &Path) -> Vec<String> {
     let files = fs::read_dir(directory).unwrap();
@@ -129,11 +137,8 @@ fn leaves_the_account_alone() {
     assert!(error.contains("not found at "), "{error}");
     assert_eq!(files(path), ["config.toml"]);
 
-    let key = rcgen::KeyPair::generate().unwrap().serialize_der();
-    let account = format!(
-        r#"{{"id":"https://127.0.0.1:1/account/7","key_pkcs8":"{}","directory":"https://127.0.0.1:1/dir"}}"#,
-        URL_SAFE_NO_PAD.encode(key)
-    );
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let account = account(&key.serialize_der());
     fs::write(&file, &account).unwrap();
     assert_says(
         &create,
@@ -141,6 +146,38 @@ fn leaves_the_account_alone() {
     );
     let id = "dry-run: would deactivate the ACME account id=https://127.0.0.1:1/account/7";
     assert_says(&deactivate, &[id, "dry-run: would remove the account file"]);
+    assert_eq!(fs::read_to_string(&file).unwrap(), account);
+    assert_eq!(files(path), ["account.key", "config.toml"]);
+}
+
+#[test]
+fn fails_for_an_account_that_the_run_cant_use() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let file = path.join("account.key");
+    let account = account(b"no key");
+    fs::write(&file, &account).unwrap();
+
+    let config = format!("{CONFIG}{CERTIFICATE}");
+    let expected = format!(
+        "Error: failed to load the ACME account from {}: ACME error: invalid key bytes\n",
+        file.display()
+    );
+    for command in [
+        &["renew"][..],
+        &["issue", "--name", "mail"],
+        &["account", "deactivate"],
+    ] {
+        let output = certforge(path, &config, &[&["--dry-run"], command].concat());
+        let log = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{command:?}: {log}");
+        assert!(log.ends_with(&expected), "{command:?}: {log}");
+    }
+
+    let output = certforge(path, &config, &["--dry-run", "account", "create"]);
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{log}");
+    assert!(log.contains("would replace the account file"), "{log}");
     assert_eq!(fs::read_to_string(&file).unwrap(), account);
     assert_eq!(files(path), ["account.key", "config.toml"]);
 }
