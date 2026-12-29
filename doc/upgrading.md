@@ -18,7 +18,10 @@ the upgrade.
 2. Install the new release:
    - Debian and Ubuntu: `sudo apt install ./certforge_<version>-1_amd64.deb`.
      Where the example configuration changed, the package manager asks about
-     an edited `/etc/certforge/config.toml`, and keeps it by default.
+     an edited `/etc/certforge/config.toml`, and keeps it by default. An
+     upgrade without a terminal stops at that question, unless `apt-get
+     install` has the option `-o Dpkg::Options::=--force-confold`. `sudo dpkg
+     --force-confold --configure -a` finishes one that stopped.
    - Arch Linux: `sudo pacman -U certforge-<version>-1-x86_64.pkg.tar.zst`.
      The new example configuration goes next to the edited one, as
      `config.toml.pacnew`.
