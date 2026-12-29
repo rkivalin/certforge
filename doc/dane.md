@@ -83,9 +83,8 @@ DNS clients, or for records of different forms.
 
 `renew` and `issue` publish the records of a certificate right after they
 have written it and its key, and before its hooks reload the services. When
-that fails, the renewal goes on, and the next run doesn't publish them
-either: publish them by hand ([When a renewal
-fails](production.md#when-a-renewal-fails)).
+that fails, the renewal goes on, and the next run tries again to publish
+them ([When a renewal fails](production.md#when-a-renewal-fails)).
 
 `certforge dane-publish` publishes the records of the certificates as their
 files have them, for a record that failed, or one that was changed by

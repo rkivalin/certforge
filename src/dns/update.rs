@@ -343,7 +343,7 @@ fn tlsa_to_rdata(tlsa: &TlsaRecord) -> RData {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use hickory_proto::op::{Edns, MessageType, Metadata};
     use hickory_proto::rr::TSigResponseContext;
     use hickory_proto::rr::rdata::tsig::TsigAlgorithm;
@@ -392,6 +392,20 @@ mod tests {
     fn answer(message: &Message, id: u16, key: &[u8]) -> Vec<u8> {
         let answer = Message::error_msg(id, message.op_code, ResponseCode::NoError);
         signed(message, answer, key)
+    }
+
+    /// Takes one update at `listener`, signed by `certforge.` with the key
+    /// `secret`, answers that it is done, and returns it.
+    pub async fn answer_update(listener: &TcpListener) -> Message {
+        let connection = time::timeout(Duration::from_secs(5), listener.accept()).await;
+        let (mut stream, _) = connection.expect("no update is sent").unwrap();
+        let length = stream.read_u16().await.unwrap();
+        let mut bytes = vec![0; length.into()];
+        stream.read_exact(&mut bytes).await.unwrap();
+        let message = Message::from_vec(&bytes).unwrap();
+        let answer = answer(&message, message.id, b"secret");
+        stream.write_all(&answer).await.unwrap();
+        message
     }
 
     /// Connects an updater to a listener that takes one message, checks its

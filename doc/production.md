@@ -185,7 +185,7 @@ again on a reload takes `systemd-reload`, and one that doesn't,
 and certforge waits for it to exit.
 
 When a hook fails, the other hooks run all the same, and the next run
-doesn't try it again ([When a renewal fails](#when-a-renewal-fails)).
+tries it again ([When a renewal fails](#when-a-renewal-fails)).
 
 ## When a renewal fails
 
@@ -214,10 +214,11 @@ the configuration, or, once a certificate is due, can't load the account or
 reach the CA. The log then has its `Error:` alone, so an alert on
 `certificate renewal failed` misses it.
 
-**TLSA records and hooks that failed aren't tried again by the next run**,
-which finds the certificate renewed and ends well: publish the records
-with `sudo certforge dane-publish --name mail`, and reload the service by
-hand.
+**TLSA records and hooks that failed are tried again by the next run**, and
+by each one after it until they succeed, without another renewal. When a
+`[[certificate.hook]]` failed, every one of that certificate runs again. To
+have it sooner, publish the records with
+`sudo certforge dane-publish --name mail`, and reload the service by hand.
 
 ### How to notice it
 

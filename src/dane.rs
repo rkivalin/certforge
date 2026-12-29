@@ -1,8 +1,9 @@
 use hickory_proto::rr::Name;
 
 use crate::certs::CertInfo;
-use crate::config::{DaneConfig, DnsClientConfig};
+use crate::config::{Config, DaneConfig, DnsClientConfig};
 use crate::dns::tlsa::TlsaRecord;
+use crate::dns::tsig;
 use crate::dns::update::DnsUpdater;
 use crate::error::{Error, Result};
 use crate::keys::CertKeyPair;
@@ -46,16 +47,34 @@ fn resolve_zone_for_name<'a>(dns_config: &'a DnsClientConfig, name: &str) -> Res
     })
 }
 
-/// Publish TLSA records for a certificate via DNS updates.
-/// Zone is taken from the DnsClientConfig.
-pub async fn publish_tlsa(
+/// Publishes the record of a certificate at each name of a DANE block, in place
+/// of those that are there. With `next_key`, the record of that key goes beside
+/// it, in the same update.
+pub async fn publish(
+    config: &Config,
+    dane: &DaneConfig,
+    cert: &CertInfo,
+    next_key: Option<&CertKeyPair>,
+) -> Result<()> {
+    let mut records = compute_tlsa_records(cert, dane)?;
+    records.truncate(1);
+    if let Some(key) = next_key {
+        records.extend(compute_tlsa_from_key(key, dane)?.into_iter().take(1));
+    }
+    let dns_config = config.dns_client(&dane.dns)?;
+    let signer = tsig::load_tsig_signer(dns_config).await?;
+    let mut updater = DnsUpdater::connect(dns_config, signer).await?;
+    replace_tlsa(&mut updater, dns_config, dane, &records).await
+}
+
+/// Has each name of a DANE block have `records` and no other TLSA record. The
+/// zone is taken from the DnsClientConfig.
+async fn replace_tlsa(
     updater: &mut DnsUpdater,
     dns_config: &DnsClientConfig,
     dane: &DaneConfig,
     records: &[TlsaRecord],
 ) -> Result<()> {
-    let record = &records[0];
-
     for name_str in &dane.names {
         let zone_str = resolve_zone_for_name(dns_config, name_str)?;
         let zone = Name::from_ascii(zone_str)
@@ -64,7 +83,7 @@ pub async fn publish_tlsa(
             .map_err(|e| Error::DnsUpdate(format!("invalid TLSA name {name_str}: {e}")))?;
 
         updater
-            .replace_tlsa_records(&zone, &name, std::slice::from_ref(record), dane.ttl)
+            .replace_tlsa_records(&zone, &name, records, dane.ttl)
             .await?;
     }
 

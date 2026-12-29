@@ -56,7 +56,7 @@ pub enum Command {
     /// expires within its `renew_before_days`, or when its names aren't those of
     /// its `domains`. After trying each of them, it
     /// exits with 1 when a renewal, the TLSA records of a renewed certificate or
-    /// a hook failed.
+    /// a hook failed. The next run tries those records and hooks again.
     Renew {
         /// Renew only the certificate of this name; a name that no
         /// certificate has is an error

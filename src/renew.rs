@@ -6,7 +6,9 @@ use instant_acme::{Account, ChallengeType};
 
 use crate::acme::{AcmeClient, Builder};
 use crate::certs::CertInfo;
-use crate::config::{CertificateConfig, Config, DaneConfig, DaneSelector, SolverConfig};
+use crate::config::{
+    AcmeConfig, CertificateConfig, Config, DaneConfig, DaneSelector, SolverConfig,
+};
 use crate::credentials;
 use crate::dane;
 use crate::dns::tsig;
@@ -86,8 +88,10 @@ fn solver_challenge_type(config: &Config, solver_name: &str) -> Result<Challenge
 /// no certificate has is an error, and nothing is done.
 ///
 /// What fails is logged, and the rest goes on. At the end of the run, any
-/// failure is an [`Error::Failed`]: a renewal, the TLSA records of a renewed
-/// certificate, or a hook.
+/// failure is an [`Error::Failed`]: a renewal, the names of a renewed
+/// certificate, its TLSA records, or a hook. The state remembers the TLSA
+/// records and the hooks that failed or that a run that was stopped didn't get
+/// to, and the next run tries them again.
 pub async fn run(
     config: &Config,
     state_dir: &Path,
@@ -109,9 +113,7 @@ async fn run_at(
 ) -> Result<()> {
     let certificates = config.certificates_named(name)?;
     let mut state = State::load(state_dir)?;
-    let mut state_dirty = false;
-    let mut pending_hooks: Vec<String> = Vec::new();
-    let mut failures: Vec<String> = Vec::new();
+    state.forget_unconfigured(config);
     let run = Run {
         config,
         state_dir,
@@ -131,91 +133,257 @@ async fn run_at(
         }
     }
 
-    let mut account = None;
-    let mut account_checked = false;
+    let result = run_certificates(builder, &run, &certificates, name.is_some(), &mut state).await;
+    if !dry_run && let Err(e) = state.save_changes(state_dir) {
+        if result.is_ok() {
+            return Err(e);
+        }
+        tracing::error!(error = %e, "failed to save the state");
+    }
+    result
+}
+
+/// Renews those of `certificates` that are due, tries again what failed for the
+/// others after an earlier renewal, and runs the named hooks, only those of
+/// `certificates` if they are `limited`. An error may end the run early:
+/// `state` then has what is still to be done.
+async fn run_certificates(
+    builder: Builder<'_>,
+    run: &Run<'_>,
+    certificates: &[&CertificateConfig],
+    limited: bool,
+    state: &mut State,
+) -> Result<()> {
+    let &Run {
+        config, dry_run, ..
+    } = run;
+    let mut account = AccountOfRun {
+        builder,
+        config: &config.acme,
+        client: None,
+        described: false,
+    };
     let mut any_due = false;
+    let mut retried = false;
+    let mut failures: Vec<String> = Vec::new();
 
     for cert_config in certificates {
-        let preparation = prepare_renewal(&run, cert_config, &mut state).await;
-        any_due |= !matches!(preparation, Ok(Preparation::NotDue));
-        let ready = match preparation {
-            Ok(Preparation::Ready(ready)) => *ready,
-            Ok(Preparation::NotDue | Preparation::Deferred) => continue,
-            Err(e) => {
-                failures.push(format!("the renewal of {}", cert_config.name));
-                tracing::error!(name = %cert_config.name, error = %e, "certificate renewal failed");
-                continue;
-            }
-        };
-
-        if dry_run {
-            if matches!(ready, Ready::Order(_)) && !account_checked {
-                if !AcmeClient::has_account(&config.acme).await? {
-                    tracing::info!(directory = %config.acme.directory_url, "dry-run: would register an ACME account");
-                }
-                account_checked = true;
-            }
-            describe_renewal(cert_config, &ready).await;
-            pending_hooks.extend(cert_config.hooks.iter().cloned());
-            continue;
-        }
-
-        let result = match ready {
-            Ready::Order(renewal) => {
-                let acme = match &account {
-                    Some(acme) => acme,
-                    None => account.insert(AcmeClient::new(&config.acme, builder).await?),
-                };
-                issue_certificate(&run, acme, cert_config, renewal, &mut state).await
-            }
-            Ready::Kept(kept) => install_kept(&run, cert_config, kept, &mut state).await,
-        };
-        match result {
-            Ok(failed) => {
-                tracing::info!(name = %cert_config.name, "certificate renewed successfully");
-                state_dirty = true;
-                pending_hooks.extend(cert_config.hooks.iter().cloned());
+        let name = &cert_config.name;
+        match renew_certificate(&mut account, run, cert_config, state).await? {
+            Outcome::Renewed(failed) => {
+                any_due = true;
                 failures.extend(failed);
-            }
-            Err(e) => {
-                failures.push(format!("the renewal of {}", cert_config.name));
-                tracing::error!(name = %cert_config.name, error = %e, "certificate renewal failed");
-            }
-        }
-    }
-    if !any_due {
-        tracing::info!("no certificate is due");
-    }
-
-    // Run named hooks in config definition order, skipping those not triggered
-    if !pending_hooks.is_empty() {
-        for named_hook in &config.hook {
-            if !pending_hooks.contains(&named_hook.name) {
+                save_progress(run, state);
                 continue;
             }
-            if dry_run {
-                tracing::info!(hook = %named_hook.name, "dry-run: would run named hook");
-            } else {
-                tracing::info!(hook = %named_hook.name, "running named hook");
+            Outcome::Failed(e) => {
+                any_due = true;
+                failures.push(format!("the renewal of {name}"));
+                tracing::error!(%name, error = %e, "certificate renewal failed");
             }
-            let results = hooks::run_hooks(std::slice::from_ref(&named_hook.hook), dry_run).await;
-            for result in &results {
-                if let Err(e) = result {
-                    failures.push(format!("the hook {}", named_hook.name));
-                    tracing::warn!(hook = %named_hook.name, error = %e, "named hook failed");
+            Outcome::Deferred => any_due = true,
+            Outcome::NotDue => {}
+        }
+        if state.tlsa_to_publish.contains(name) {
+            retried = true;
+            failures.extend(retry_records(run, cert_config, state).await);
+        }
+        if state.inline_hooks_to_run.contains(name) {
+            retried = true;
+            failures.extend(retry_inline_hooks(run, cert_config, state).await);
+        }
+        save_progress(run, state);
+    }
+
+    // Named hooks run in config definition order, skipping those not triggered
+    let triggered: Vec<_> = config
+        .hook
+        .iter()
+        .filter(|hook| state.hooks_to_run.contains(&hook.name))
+        .filter(|hook| !limited || certificates.iter().any(|c| c.hooks.contains(&hook.name)))
+        .collect();
+    if !any_due {
+        if retried || !triggered.is_empty() {
+            tracing::info!("only what an earlier run left undone is tried again");
+        } else {
+            tracing::info!("no certificate is due");
+        }
+    }
+
+    for named_hook in triggered {
+        let name = &named_hook.name;
+        if dry_run {
+            tracing::info!(hook = %name, "dry-run: would run named hook");
+        } else {
+            tracing::info!(hook = %name, "running named hook");
+        }
+        for result in hooks::run_hooks(std::slice::from_ref(&named_hook.hook), dry_run).await {
+            match result {
+                Ok(()) if dry_run => {}
+                Ok(()) => {
+                    tracing::info!(hook = %name, "named hook succeeded");
+                    state.hooks_to_run.remove(name);
+                }
+                Err(e) => {
+                    failures.push(format!("the hook {name}"));
+                    tracing::warn!(hook = %name, error = %e, "named hook failed");
                 }
             }
         }
     }
 
-    if state_dirty {
-        state.save(state_dir)?;
-    }
     if failures.is_empty() {
         Ok(())
     } else {
         Err(Error::Failed(failures))
     }
+}
+
+/// Saves the state in the middle of a run, for the next one if this one is
+/// stopped. When that fails, the run goes on, and its end tries it again.
+fn save_progress(run: &Run<'_>, state: &mut State) {
+    if !run.dry_run
+        && let Err(e) = state.save_changes(run.state_dir)
+    {
+        tracing::error!(error = %e, "failed to save the state");
+    }
+}
+
+/// The ACME account of a run, which is loaded or registered for its first
+/// order.
+struct AccountOfRun<'a> {
+    builder: Builder<'a>,
+    config: &'a AcmeConfig,
+    client: Option<AcmeClient>,
+    /// Whether a dry run looked at it already.
+    described: bool,
+}
+
+impl AccountOfRun<'_> {
+    async fn client(&mut self) -> Result<&AcmeClient> {
+        Ok(match &mut self.client {
+            Some(client) => client,
+            client => client.insert(AcmeClient::new(self.config, self.builder).await?),
+        })
+    }
+
+    /// Logs, once, whether a run that isn't dry would register an account.
+    async fn describe(&mut self) -> Result<()> {
+        if !self.described && !AcmeClient::has_account(self.config).await? {
+            tracing::info!(directory = %self.config.directory_url, "dry-run: would register an ACME account");
+        }
+        self.described = true;
+        Ok(())
+    }
+}
+
+/// What a run made of a certificate.
+enum Outcome {
+    /// It isn't due.
+    NotDue,
+    /// Its key rotation waits for the TTL of its TLSA records.
+    Deferred,
+    /// It is in its place, but this failed after that. In a dry run, it would
+    /// be renewed.
+    Renewed(Vec<String>),
+    Failed(Error),
+}
+
+/// Renews a certificate if it is due, and has `state` note the named hooks that
+/// this triggers. An error is one of the account, which ends the run.
+async fn renew_certificate(
+    account: &mut AccountOfRun<'_>,
+    run: &Run<'_>,
+    cert_config: &CertificateConfig,
+    state: &mut State,
+) -> Result<Outcome> {
+    let ready = match prepare_renewal(run, cert_config, state).await {
+        Ok(Preparation::Ready(ready)) => *ready,
+        Ok(Preparation::NotDue) => return Ok(Outcome::NotDue),
+        Ok(Preparation::Deferred) => return Ok(Outcome::Deferred),
+        Err(e) => return Ok(Outcome::Failed(e)),
+    };
+
+    let result = if run.dry_run {
+        if matches!(ready, Ready::Order(_)) {
+            account.describe().await?;
+        }
+        describe_renewal(cert_config, &ready).await;
+        state.mark_steps(cert_config);
+        Ok(Vec::new())
+    } else {
+        match ready {
+            Ready::Order(renewal) => {
+                let acme = account.client().await?;
+                issue_certificate(run, acme, cert_config, renewal, state).await
+            }
+            Ready::Kept(kept) => install_kept(run, cert_config, kept, state).await,
+        }
+    };
+    Ok(match result {
+        Ok(failed) => {
+            if !run.dry_run {
+                tracing::info!(name = %cert_config.name, "certificate renewed successfully");
+            }
+            Outcome::Renewed(failed)
+        }
+        Err(e) => Outcome::Failed(e),
+    })
+}
+
+/// Publishes the TLSA records of a certificate as its file has it, which an
+/// earlier run left undone. Returns what failed.
+async fn retry_records(
+    run: &Run<'_>,
+    cert_config: &CertificateConfig,
+    state: &mut State,
+) -> Vec<String> {
+    let name = &cert_config.name;
+    // The record of a key rotation that waits stays beside that of the certificate.
+    let pending = state.pending_rotations.get(name);
+    let pending = pending.filter(|pending| pending.published_at.is_some());
+    let next_key = pending.map(|pending| load_pending_key(pending, cert_config));
+    let next_key = match next_key.transpose() {
+        Ok(next_key) => next_key,
+        Err(e) => {
+            tracing::warn!(%name, error = %e, "can't use the pending key, not publishing DANE TLSA records, which would remove the record of its rotation");
+            return vec![format!("the TLSA records of {name}")];
+        }
+    };
+    if run.dry_run {
+        for dane_config in &cert_config.dane {
+            tracing::info!(%name, names = ?dane_config.names, "dry-run: would try again to publish DANE TLSA records");
+        }
+        return Vec::new();
+    }
+    tracing::info!(%name, "trying again to publish DANE TLSA records");
+    let cert = CertInfo::load(&cert_config.cert_path);
+    let failures = publish_records(run.config, cert_config, cert, next_key.as_ref(), state).await;
+    if failures.is_empty() {
+        tracing::info!(%name, "published DANE TLSA records that an earlier run left undone");
+    }
+    failures
+}
+
+/// Runs the inline hooks of a certificate, which didn't all succeed in an
+/// earlier run. Returns what failed.
+async fn retry_inline_hooks(
+    run: &Run<'_>,
+    cert_config: &CertificateConfig,
+    state: &mut State,
+) -> Vec<String> {
+    let name = &cert_config.name;
+    if run.dry_run {
+        tracing::info!(%name, "dry-run: would run the inline hooks again");
+        hooks::run_hooks(&cert_config.inline_hooks, true).await;
+        return Vec::new();
+    }
+    tracing::info!(%name, "running the inline hooks again");
+    let failures = run_inline_hooks(cert_config, state).await;
+    if failures.is_empty() {
+        tracing::info!(%name, "ran the inline hooks that an earlier run left undone");
+    }
+    failures
 }
 
 /// What a run finds when it looks at a certificate.
@@ -616,9 +784,10 @@ async fn order_certificate(
     order_result
 }
 
-/// Does what follows once a new certificate is in its place: ends its key
-/// rotation, checks its names, publishes its TLSA records and runs its inline
-/// hooks. Returns what failed.
+/// Does what follows once a new certificate is in its place: checks its names,
+/// ends its key rotation, publishes its TLSA records and runs its inline hooks.
+/// Returns what failed. What there is to do is in the saved state before any of
+/// it is done.
 async fn finish_renewal(
     run: &Run<'_>,
     cert_config: &CertificateConfig,
@@ -628,10 +797,8 @@ async fn finish_renewal(
     let &Run {
         config, state_dir, ..
     } = run;
-    Issued::remove(state_dir, &cert_config.name);
-    finish_rotation(state, state_dir, &cert_config.name);
-
     let mut failures = Vec::new();
+    state.mark_steps(cert_config);
     let cert = CertInfo::from_pem(cert_pem);
 
     let change = cert.as_ref().ok();
@@ -644,48 +811,67 @@ async fn finish_renewal(
     } else {
         state.other_names.remove(&cert_config.name);
     }
+    finish_rotation(state, state_dir, &cert_config.name);
+    save_progress(run, state);
+    Issued::remove(state_dir, &cert_config.name);
 
-    // Publish DANE TLSA records (non-fatal: don't block hooks if DANE fails)
-    if !cert_config.dane.is_empty() {
-        match cert {
-            Ok(cert_info) => {
-                for dane_config in &cert_config.dane {
-                    if let Err(e) = async {
-                        let records = dane::compute_tlsa_records(&cert_info, dane_config)?;
-                        let dns_config = config.dns_client(&dane_config.dns)?;
-                        let signer = tsig::load_tsig_signer(dns_config).await?;
-                        let mut updater = DnsUpdater::connect(dns_config, signer).await?;
-                        dane::publish_tlsa(&mut updater, dns_config, dane_config, &records).await
-                    }
-                    .await
-                    {
-                        failures.push(format!(
-                            "the TLSA records of {} at {}",
-                            cert_config.name,
-                            dane_config.names.join(" and ")
-                        ));
-                        tracing::error!(name = %cert_config.name, error = %e, "failed to publish DANE TLSA records");
-                    }
+    // What fails here doesn't keep the hooks from running
+    failures.extend(publish_records(config, cert_config, cert, None, state).await);
+    failures.extend(run_inline_hooks(cert_config, state).await);
+    failures
+}
+
+/// Publishes the TLSA records of the certificate `cert`, beside those of
+/// `next_key` in the blocks that pre-publish it. Returns what failed. `state`
+/// has them as still to be published until nothing fails.
+async fn publish_records(
+    config: &Config,
+    cert_config: &CertificateConfig,
+    cert: Result<CertInfo>,
+    next_key: Option<&CertKeyPair>,
+    state: &mut State,
+) -> Vec<String> {
+    let name = &cert_config.name;
+    if cert_config.dane.is_empty() {
+        return Vec::new();
+    }
+    let mut failures = Vec::new();
+    match cert {
+        Ok(cert) => {
+            for dane_config in &cert_config.dane {
+                let next_key = next_key.filter(|_| pre_publishes(dane_config));
+                if let Err(e) = dane::publish(config, dane_config, &cert, next_key).await {
+                    let names = dane_config.names.join(" and ");
+                    failures.push(format!("the TLSA records of {name} at {names}"));
+                    tracing::error!(%name, error = %e, "failed to publish DANE TLSA records");
                 }
             }
-            Err(e) => {
-                failures.push(format!("the TLSA records of {}", cert_config.name));
-                tracing::error!(name = %cert_config.name, error = %e, "failed to parse certificate for DANE");
-            }
+        }
+        Err(e) => {
+            failures.push(format!("the TLSA records of {name}"));
+            tracing::error!(%name, error = %e, "failed to parse certificate for DANE");
         }
     }
+    if failures.is_empty() {
+        state.tlsa_to_publish.remove(name);
+    }
+    failures
+}
 
-    // Run inline (per-certificate) hooks
-    if !cert_config.inline_hooks.is_empty() {
-        let hook_results = hooks::run_hooks(&cert_config.inline_hooks, false).await;
-        for result in &hook_results {
-            if let Err(e) = result {
-                failures.push(format!("an inline hook of {}", cert_config.name));
-                tracing::warn!(name = %cert_config.name, error = %e, "inline hook failed");
-            }
+/// Runs the inline hooks of a certificate. Returns what failed. `state` has them
+/// as still to run until nothing fails.
+async fn run_inline_hooks(cert_config: &CertificateConfig, state: &mut State) -> Vec<String> {
+    let name = &cert_config.name;
+    let mut failures = Vec::new();
+    for result in hooks::run_hooks(&cert_config.inline_hooks, false).await {
+        if let Err(e) = result {
+            failures.push(format!("an inline hook of {name}"));
+            tracing::warn!(%name, error = %e, "inline hook failed");
         }
     }
-
+    if failures.is_empty() {
+        state.inline_hooks_to_run.remove(name);
+    }
     failures
 }
 
@@ -976,6 +1162,7 @@ mod tests {
     use std::time::SystemTime;
 
     use hickory_proto::op::{Message, UpdateMessage};
+    use hickory_proto::rr::DNSClass;
     use serde_json::{Value, json};
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
@@ -983,13 +1170,16 @@ mod tests {
     use super::*;
     use crate::acme::ChallengeInfo;
     use crate::config::KeyType;
+    use crate::dns::update::tests::answer_update;
     use crate::solver::tls_alpn01::tests::free_address;
     use crate::test_ca::TestCa;
 
     /// Takes one update as a DNS server that fails before it answers, and
     /// returns the data of the record that the update adds.
     async fn take_update(listener: &TcpListener) -> String {
-        let (mut stream, _) = listener.accept().await.unwrap();
+        let limit = std::time::Duration::from_secs(5);
+        let connection = tokio::time::timeout(limit, listener.accept()).await;
+        let (mut stream, _) = connection.expect("no update is sent").unwrap();
         let length = stream.read_u16().await.unwrap();
         let mut bytes = vec![0; length.into()];
         stream.read_exact(&mut bytes).await.unwrap();
@@ -1748,20 +1938,391 @@ pre_publish = true
         let config = config(directory, &format!("{hooks}{dns}{one}{two}"));
         let ca = TestCa::default();
 
-        let error = renew(&ca, &config, directory).await;
+        for run in ["the renewal", "the next run"] {
+            let error = renew(&ca, &config, directory).await;
+            assert_eq!(
+                error.as_deref(),
+                Some(
+                    "3 failed: the TLSA records of one at _25._tcp.one.example.com, \
+                     an inline hook of one, the hook bad"
+                ),
+                "{run}"
+            );
+        }
+        assert_eq!(ca.orders().len(), 2, "no certificate is ordered again");
+    }
+
+    const DNS: &str = "[dns.main]\nserver = \"127.0.0.1\"\nport = PORT\nzone = \"example.com\"\n\
+         tsig_key_path = \"DIR/tsig.key\"\ntsig_key_name = \"certforge.\"\n";
+
+    /// A DNS server of a test, and `DNS` for it, whose secret goes into
+    /// `directory`.
+    async fn dns_server(directory: &Path) -> (TcpListener, String) {
+        fs::write(directory.join("tsig.key"), "c2VjcmV0").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        (listener, DNS.replace("PORT", &port.to_string()))
+    }
+
+    /// The records that an update leaves at its name.
+    fn records(update: &Message) -> Vec<String> {
+        let updates = update.updates();
         assert_eq!(
-            error.as_deref(),
-            Some(
-                "3 failed: the TLSA records of one at _25._tcp.one.example.com, \
-                 an inline hook of one, the hook bad"
+            updates[0].dns_class,
+            DNSClass::ANY,
+            "the old records are deleted"
+        );
+        let data = updates[1..].iter().map(|record| record.data.to_string());
+        data.map(|data| data.to_lowercase()).collect()
+    }
+
+    async fn assert_unasked(server: &TcpListener, what: &str) {
+        let limit = std::time::Duration::from_millis(50);
+        let connection = tokio::time::timeout(limit, server.accept()).await;
+        assert!(connection.is_err(), "{what}: the DNS server is asked");
+    }
+
+    /// The state that the last run in `directory` left.
+    fn state(directory: &Path) -> State {
+        State::load(&directory.join("state")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn publishes_records_that_failed_in_the_next_run() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let (server, dns) = dns_server(directory).await;
+        let block = |port: u16| {
+            format!(
+                "[[certificate.dane]]\ndns = \"main\"\n\
+                 names = [\"_{port}._tcp.mail.example.com\"]\n"
             )
+        };
+        let config = config(
+            directory,
+            &format!("{dns}{MAIL}{}{}", block(25), block(443)),
         );
-        assert!(directory.join("state/state.json").exists());
+        let ca = TestCa::default();
+
+        let failed = "1 failed: the TLSA records of mail at _443._tcp.mail.example.com";
+        for run in ["the renewal", "the next run"] {
+            let (error, _) = tokio::join!(renew(&ca, &config, directory), async {
+                answer_update(&server).await;
+                take_update(&server).await;
+            });
+            assert_eq!(error.as_deref(), Some(failed), "{run}");
+        }
+
+        let (error, updates) = tokio::join!(renew(&ca, &config, directory), async {
+            [answer_update(&server).await, answer_update(&server).await]
+        });
+        assert_eq!(error, None);
+        let cert = CertInfo::load(&directory.join("mail.pem")).unwrap();
+        let expected = dane::compute_tlsa_records(&cert, &config.certificates[0].dane[0]);
+        let expected = expected.unwrap()[0].to_rdata_string();
+        for (update, port) in updates.iter().zip([25, 443]) {
+            assert_eq!(records(update), [expected.as_str()]);
+            let name = update.updates()[1].name.to_string();
+            assert_eq!(name, format!("_{port}._tcp.mail.example.com."));
+        }
+
+        assert_eq!(renew(&ca, &config, directory).await, None);
+        assert_unasked(&server, "a run after the records were published").await;
+        assert_eq!(ca.orders().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn leaves_the_record_of_a_rotation_that_waits() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let (server, dns) = dns_server(directory).await;
+        let ca = TestCa::default();
+        issue(&ca, &config(directory, MAIL), directory).await;
+        let config = config(
+            directory,
+            &format!(
+                "{dns}{MAIL}rotate_key = true\n[[certificate.dane]]\ndns = \"main\"\n\
+                 names = [\"_25._tcp.mail.example.com\"]\npre_publish = true\n"
+            ),
+        );
+        let next = CertKeyPair::generate(&KeyType::EcdsaP256).unwrap();
+        let rotation = PendingRotation {
+            pending_key_path: directory.join("next.key"),
+            published_at: Some(chrono::Utc::now()),
+            old_ttl: 300,
+        };
+        fs::write(&rotation.pending_key_path, next.to_pem()).unwrap();
+        let mut before = State::default();
+        before.tlsa_to_publish.insert("mail".to_owned());
+        before.pending_rotations.insert("mail".to_owned(), rotation);
+        before.save(&directory.join("state")).unwrap();
+
+        let (error, update) = tokio::join!(renew(&ca, &config, directory), answer_update(&server));
+        assert_eq!(error, None);
+        let block = &config.certificates[0].dane[0];
+        let cert = CertInfo::load(&directory.join("mail.pem")).unwrap();
+        let expected = [
+            dane::compute_tlsa_records(&cert, block).unwrap(),
+            dane::compute_tlsa_from_key(&next, block).unwrap(),
+        ];
+        let expected = expected.map(|records| records[0].to_rdata_string());
         assert_eq!(
-            renew(&ca, &config, directory).await,
-            None,
-            "nothing is due, so nothing fails"
+            records(&update),
+            expected,
+            "the records of the certificate and of the next key"
         );
+        let after = state(directory);
+        assert!(after.tlsa_to_publish.is_empty());
+        assert_eq!(after.pending_rotations, before.pending_rotations);
+    }
+
+    /// A hook that writes a line to `DIR/<file>` and fails until `DIR/up` is
+    /// there.
+    fn counting_hook(file: &str) -> String {
+        format!(
+            "type = \"command\"\n\
+             command = [\"sh\", \"-c\", \"echo ran >> DIR/{file}; test -e DIR/up\"]\n"
+        )
+    }
+
+    /// How often a [`counting_hook`] ran.
+    fn count(directory: &Path, file: &str) -> usize {
+        let lines = fs::read_to_string(directory.join(file)).unwrap_or_default();
+        lines.lines().count()
+    }
+
+    #[tokio::test]
+    async fn runs_hooks_that_failed_again_in_the_next_run() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let hook = format!("[[hook]]\nname = \"named\"\n{}", counting_hook("named"));
+        let good = "[[certificate.hook]]\ntype = \"command\"\n\
+             command = [\"sh\", \"-c\", \"echo ran >> DIR/good\"]\n";
+        let inline = format!("{good}[[certificate.hook]]\n{}", counting_hook("inline"));
+        let one = certificate_table("one", &format!("hooks = [\"named\"]\n{inline}"));
+        let two = certificate_table("two", "hooks = [\"named\"]\n");
+        let three = certificate_table("three", "");
+        let config = config(directory, &format!("{hook}{one}{two}{three}"));
+        let ca = TestCa::default();
+        let run = async |name| {
+            let state = directory.join("state");
+            let result = run_at(&|| ca.builder(), &config, &state, name, false, false).await;
+            result.err().map(|error| error.to_string())
+        };
+        let ran = || ["good", "inline", "named"].map(|file| count(directory, file));
+
+        let both = Some("2 failed: an inline hook of one, the hook named");
+        assert_eq!(run(None).await.as_deref(), both);
+        assert_eq!(ran(), [1, 1, 1], "after the renewals");
+        assert_eq!(run(None).await.as_deref(), both);
+        assert_eq!(ran(), [2, 2, 2], "after the next run");
+        assert_eq!(run(Some("three")).await, None, "it has no hook");
+        assert_eq!(ran(), [2, 2, 2], "after a run for another certificate");
+
+        fs::remove_file(directory.join("two.pem")).unwrap();
+        assert_eq!(run(None).await.as_deref(), both);
+        assert_eq!(ran(), [3, 3, 3], "after a run that renews one of the two");
+        assert_eq!(
+            run(Some("two")).await.as_deref(),
+            Some("1 failed: the hook named")
+        );
+        assert_eq!(ran(), [3, 3, 4], "after a run for a certificate with it");
+
+        fs::write(directory.join("up"), "").unwrap();
+        for what in ["they succeed", "nothing is left"] {
+            assert_eq!(run(None).await, None, "{what}");
+            assert_eq!(ran(), [4, 4, 5], "{what}");
+        }
+        assert_eq!(state(directory), State::default());
+        assert_eq!(ca.orders().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn remembers_only_what_the_last_renewal_left() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let hook = format!("[[certificate.hook]]\n{}", counting_hook("inline"));
+        let config = config(directory, &format!("{MAIL}{hook}"));
+        let ca = TestCa::default();
+        let failed = "1 failed: an inline hook of mail";
+        assert_eq!(
+            renew(&ca, &config, directory).await.as_deref(),
+            Some(failed)
+        );
+        fs::write(directory.join("up"), "").unwrap();
+        issue(&ca, &config, directory).await;
+        assert_eq!(count(directory, "inline"), 2);
+        assert_eq!(state(directory), State::default());
+    }
+
+    #[tokio::test]
+    async fn forgets_what_the_configuration_no_longer_has() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let config = config(directory, MAIL);
+        let ca = TestCa::default();
+        issue(&ca, &config, directory).await;
+        let names = ["mail", "gone"].map(str::to_owned);
+        let mut before = State {
+            tlsa_to_publish: names.clone().into(),
+            inline_hooks_to_run: names.clone().into(),
+            hooks_to_run: names.into(),
+            ..State::default()
+        };
+        before.save(&directory.join("state")).unwrap();
+        assert_eq!(renew(&ca, &config, directory).await, None);
+        assert_eq!(state(directory), State::default(), "nothing is left to do");
+    }
+
+    #[tokio::test]
+    async fn goes_on_with_what_a_stopped_run_left() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let (server, dns) = dns_server(directory).await;
+        let hook = format!("[[hook]]\nname = \"named\"\n{}", counting_hook("named"));
+        let one = certificate_table(
+            "one",
+            &format!(
+                "hooks = [\"named\"]\n[[certificate.dane]]\ndns = \"main\"\n\
+                 names = [\"_25._tcp.one.example.com\"]\n[[certificate.hook]]\n{}",
+                counting_hook("inline")
+            ),
+        );
+        let two = certificate_table(
+            "two",
+            "[[certificate.hook]]\ntype = \"command\"\n\
+             command = [\"sh\", \"-c\", \"echo ran >> DIR/slow; test -e DIR/up || exec sleep 10\"]\n",
+        );
+        let config = config(directory, &format!("{hook}{dns}{one}{two}"));
+        let ca = TestCa::default();
+        ca.rename("one.example.com", "www.example.com");
+
+        // Its records and its hook fail, and the run is dropped in the hook of
+        // the next certificate.
+        let stopped = async {
+            tokio::select! {
+                result = renew(&ca, &config, directory) => panic!("the run ended: {result:?}"),
+                () = async {
+                    take_update(&server).await;
+                    while count(directory, "slow") == 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                } => {}
+            }
+        };
+        let limit = std::time::Duration::from_secs(30);
+        tokio::time::timeout(limit, stopped).await.unwrap();
+        let expected = State {
+            other_names: [("one".to_owned(), vec!["one.example.com".to_owned()])].into(),
+            tlsa_to_publish: ["one".to_owned()].into(),
+            inline_hooks_to_run: ["one".to_owned(), "two".to_owned()].into(),
+            hooks_to_run: ["named".to_owned()].into(),
+            ..State::default()
+        };
+        assert_eq!(state(directory), expected, "what the stopped run left");
+
+        fs::write(directory.join("up"), "").unwrap();
+        let (error, _) = tokio::join!(renew(&ca, &config, directory), answer_update(&server));
+        assert_eq!(error, None);
+        let ran = ["inline", "slow", "named"].map(|file| count(directory, file));
+        assert_eq!(ran, [2, 2, 1]);
+        assert_eq!(ca.orders().len(), 2, "no certificate is ordered again");
+    }
+
+    #[tokio::test]
+    async fn saves_that_a_hook_succeeded_after_a_save_in_between() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        fs::write(directory.join("up"), "").unwrap();
+        let hook = format!("[[hook]]\nname = \"named\"\n{}", counting_hook("named"));
+        // The TSIG key is missing, so nothing is published ahead.
+        let dns = "[dns.main]\nserver = \"127.0.0.1\"\nzone = \"example.com\"\n\
+             tsig_key_path = \"DIR/none\"\ntsig_key_name = \"certforge.\"\n";
+        let one = certificate_table("one", "hooks = [\"named\"]\n");
+        let two = certificate_table(
+            "two",
+            "rotate_key = true\n[[certificate.dane]]\ndns = \"main\"\n\
+             names = [\"_25._tcp.two.example.com\"]\npre_publish = true\n",
+        );
+        let config = config(directory, &format!("{hook}{dns}{one}{two}"));
+        let ca = TestCa::default();
+        // The rotation loses its key, so that a run saves the same one again.
+        let mut before = State::default();
+        let rotation = PendingRotation {
+            pending_key_path: directory.join("state/pending/two.key"),
+            published_at: None,
+            old_ttl: 0,
+        };
+        before.pending_rotations.insert("two".to_owned(), rotation);
+        before.save(&directory.join("state")).unwrap();
+        for run in ["the renewal", "the next run"] {
+            let error = renew(&ca, &config, directory).await;
+            let expected = "1 failed: the renewal of two";
+            assert_eq!(error.as_deref(), Some(expected), "{run}");
+            assert_eq!(state(directory), before, "the state after {run}");
+            assert_eq!(count(directory, "named"), 1, "{run}: the hook succeeded");
+        }
+    }
+
+    #[tokio::test]
+    async fn publishes_nothing_beside_a_rotation_whose_key_doesnt_load() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let (server, dns) = dns_server(directory).await;
+        let ca = TestCa::default();
+        issue(&ca, &config(directory, MAIL), directory).await;
+        let config = config(
+            directory,
+            &format!(
+                "{dns}{MAIL}rotate_key = true\n[[certificate.dane]]\ndns = \"main\"\n\
+                 names = [\"_25._tcp.mail.example.com\"]\npre_publish = true\n"
+            ),
+        );
+        let mut before = State::default();
+        before.tlsa_to_publish.insert("mail".to_owned());
+        let rotation = PendingRotation {
+            pending_key_path: directory.join("next.key"),
+            published_at: Some(chrono::Utc::now()),
+            old_ttl: 300,
+        };
+        before.pending_rotations.insert("mail".to_owned(), rotation);
+        before.save(&directory.join("state")).unwrap();
+
+        let run = renew(&ca, &config, directory);
+        let error = tokio::select! {
+            error = run => error,
+            _ = take_update(&server) => panic!("the record of the rotation is removed"),
+        };
+        assert_eq!(error.as_deref(), Some("1 failed: the TLSA records of mail"));
+        assert_unasked(&server, "a rotation without its key").await;
+        assert_eq!(state(directory), before, "they are still to be published");
+    }
+
+    #[tokio::test]
+    async fn remembers_the_hooks_of_a_run_that_ends_early() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let hook = format!("[[hook]]\nname = \"named\"\n{}", counting_hook("named"));
+        let one = certificate_table("one", "hooks = [\"named\"]\n");
+        let two = certificate_table("two", "");
+        let config = config(directory, &format!("{hook}{one}{two}"));
+        let key = CertKeyPair::generate(&KeyType::EcdsaP256).unwrap();
+        let pair = rcgen::KeyPair::from_pem(&key.to_pem()).unwrap();
+        let names = ["one.example.com".to_owned()];
+        let kept = Issued {
+            cert_pem: crate::test_ca::issue_for(&names, &pair, 90),
+            key: Some(key.to_pem().into_bytes()),
+        };
+        kept.save(&directory.join("state"), "one").unwrap();
+        fs::write(directory.join("account.key"), "{").unwrap();
+
+        let error = renew(&TestCa::default(), &config, directory).await.unwrap();
+        let start = "failed to load the ACME account from ";
+        assert!(error.starts_with(start), "{error}");
+        assert!(directory.join("one.pem").exists());
+        assert_eq!(count(directory, "named"), 0);
+        let hooks = state(directory).hooks_to_run;
+        assert_eq!(hooks, ["named".to_owned()].into(), "it is still to run");
     }
 
     #[tokio::test]
@@ -1921,6 +2482,16 @@ pre_publish = true
             Issued { cert_pem, key }.save(&state_dir, "mail").unwrap();
             assert_dry("a kept certificate", &ca, &dns, &keeps, directory).await;
         }
+        Issued::remove(&state_dir, "mail");
+
+        let mut state = State {
+            tlsa_to_publish: ["mail".to_owned()].into(),
+            inline_hooks_to_run: ["mail".to_owned(), "gone".to_owned()].into(),
+            hooks_to_run: ["named".to_owned()].into(),
+            ..State::default()
+        };
+        state.save(&state_dir).unwrap();
+        assert_dry("steps to try again", &ca, &dns, &keeps, directory).await;
     }
 
     #[tokio::test]

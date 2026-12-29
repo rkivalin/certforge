@@ -22,6 +22,7 @@ mod state;
 #[cfg(test)]
 mod test_ca;
 
+use std::path::Path;
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -77,7 +78,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 
         Command::DanePublish { name } => {
             let config = config::Config::load(&cli.config)?;
-            dane_publish(&config, name.as_deref(), cli.dry_run).await?;
+            dane_publish(&config, &cli.state_dir, name.as_deref(), cli.dry_run).await?;
         }
 
         Command::DaneCheck { name } => {
@@ -221,8 +222,12 @@ fn print_status(config: &config::Config, name: Option<&str>) -> anyhow::Result<(
     Ok(())
 }
 
+/// Publishes the TLSA records of the certificates as their files have them, so
+/// that the next run has no reason to try it again, or, with `dry_run`, prints
+/// them.
 async fn dane_publish(
     config: &config::Config,
+    state_dir: &Path,
     name: Option<&str>,
     dry_run: bool,
 ) -> anyhow::Result<()> {
@@ -234,23 +239,22 @@ async fn dane_publish(
         let cert_info = certs::CertInfo::load(&cert_config.cert_path)?;
 
         for dane_config in &cert_config.dane {
-            let records = dane::compute_tlsa_records(&cert_info, dane_config)?;
-
             if dry_run {
+                let records = dane::compute_tlsa_records(&cert_info, dane_config)?;
                 for (name, record) in dane_config.names.iter().zip(records.iter()) {
                     println!("{name}. IN TLSA {}", record.to_rdata_string());
                 }
                 continue;
             }
 
-            let dns_config = config.dns_client(&dane_config.dns)?;
-            let signer = dns::tsig::load_tsig_signer(dns_config).await?;
-            let mut updater = dns::update::DnsUpdater::connect(dns_config, signer).await?;
-            dane::publish_tlsa(&mut updater, dns_config, dane_config, &records).await?;
+            dane::publish(config, dane_config, &cert_info, None).await?;
         }
 
         if !dry_run {
             tracing::info!(name = %cert_config.name, "DANE TLSA records published");
+            if let Err(e) = state::State::forget_tlsa(state_dir, &cert_config.name) {
+                tracing::warn!(name = %cert_config.name, error = %e, "the next run may publish the DANE TLSA records again");
+            }
         }
     }
 
@@ -348,6 +352,63 @@ mod tests {
         if option_env!("CERTFORGE_VERSION").is_none_or(str::is_empty) {
             assert_eq!(VERSION, env!("CARGO_PKG_VERSION"));
         }
+    }
+
+    #[tokio::test]
+    async fn leaves_the_next_run_no_records_that_it_published() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = server.local_addr().unwrap().port();
+        fs::write(directory.join("tsig.key"), "c2VjcmV0").unwrap();
+        let certificate = |name: &str| {
+            let key = rcgen::KeyPair::generate().unwrap();
+            let cert = test_ca::issue_for(&[format!("{name}.example.com")], &key, 90);
+            fs::write(directory.join(format!("{name}.pem")), cert).unwrap();
+            format!(
+                "[[certificate]]\nname = \"{name}\"\ndomains = [\"{name}.example.com\"]\n\
+                 key_path = \"DIR/{name}.key\"\ncert_path = \"DIR/{name}.pem\"\n\
+                 [[certificate.dane]]\ndns = \"main\"\nnames = [\"_25._tcp.{name}.example.com\"]\n"
+            )
+        };
+        let text = format!(
+            "[acme]\naccount_key_path = \"DIR/account.key\"\n\
+             contact = [\"mailto:admin@example.com\"]\n\
+             [dns.main]\nserver = \"127.0.0.1\"\nport = {port}\nzone = \"example.com\"\n\
+             tsig_key_path = \"DIR/tsig.key\"\ntsig_key_name = \"certforge.\"\n{}{}",
+            certificate("mail"),
+            certificate("www")
+        );
+        let text = text.replace("DIR", directory.to_str().unwrap());
+        let config: config::Config = toml::from_str(&text).unwrap();
+        let state_dir = directory.join("state");
+        let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
+        let mut before = state::State {
+            tlsa_to_publish: names(&["mail", "www"]),
+            hooks_to_run: names(&["reload"]),
+            ..Default::default()
+        };
+        before.save(&state_dir).unwrap();
+        let load = || state::State::load(&state_dir).unwrap();
+
+        let publish = |dry_run| dane_publish(&config, &state_dir, Some("mail"), dry_run);
+        publish(true).await.unwrap();
+        assert_eq!(load(), before, "a dry run changed the state");
+
+        let (result, _) = tokio::join!(publish(false), async {
+            drop(server.accept().await.unwrap());
+        });
+        result.expect_err("the server didn't answer");
+        assert_eq!(load(), before, "the records are still to be published");
+
+        let answer = dns::update::tests::answer_update(&server);
+        let (result, _) = tokio::join!(publish(false), answer);
+        result.unwrap();
+        let after = state::State {
+            tlsa_to_publish: names(&["www"]),
+            ..before
+        };
+        assert_eq!(load(), after);
     }
 
     #[tokio::test]

@@ -68,7 +68,10 @@ it, in the same commit, and the section with its last entry.
   that is new, in `issued/`, where the next run takes it from in place of an
   order. And `state.json` has the `domains` of a certificate that the CA
   issued for other names, which isn't renewed for that difference again
-  until `domains` changes.
+  until `domains` changes, and the TLSA records and hooks that are to follow a
+  renewal, from the moment that its files are in place: the state is saved
+  before the first of them, and each run tries what is left until it
+  succeeds. `dane-publish` removes the records that it published from it.
 - `solver/` has a file for each challenge: `dns01.rs` adds and removes the
   TXT record, `http01.rs` serves the token from a server of its own or
   writes it under a webroot, and `tls_alpn01.rs` answers on TLS.
@@ -160,8 +163,11 @@ cargo run -- -c examples/config.toml config-check
   a test has it), a `dane-check` whose DNS server can't be asked
   (`tests/exit_status.rs`), the hooks that reload or restart a unit
   (`hooks.rs`, with a systemd of the tests' own that answers over a socket,
-  or doesn't), the key that a key rotation keeps between runs (`renew.rs`),
-  `--version`, and the reference, against `doc/` and `examples/config.toml`.
+  or doesn't), what a run leaves for the next one, which are TLSA records and
+  `command` hooks that failed and certificates that couldn't be written
+  (`renew.rs`, `main.rs`), the key that a key rotation keeps between runs
+  (`renew.rs`), `--version`, and the reference, against `doc/` and
+  `examples/config.toml`.
   No test reaches an ACME server, a DNS server or the system bus, has a CA
   check a DNS-01 challenge, or runs `systemd-creds`, which is a program that
   fails in the tests: a change to those is tried against the CA and the DNS

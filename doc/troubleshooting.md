@@ -109,7 +109,8 @@ For a file that is broken for good, there are two ways out:
 | `hook systemd-reload(…) failed: GetUnit failed: …` | systemd doesn't have the unit loaded: a misspelled name, or a service that isn't installed. |
 | `hook command(…) failed: failed to execute: …` | The program can't be run: give its full path. |
 
-The next run doesn't try the hook again: reload the service by hand.
+The next run tries the hook again. To have it sooner, reload the service by
+hand.
 `skipping reload: unit is not active` is no error: a hook leaves a stopped
 service stopped.
 
@@ -117,8 +118,8 @@ service stopped.
 
 `failed to publish DANE TLSA records` follows a renewal whose records
 couldn't be published, with a DNS error from the table above. The
-certificate is renewed all the same, and the next run doesn't try the
-records again, so publish them once the cause is fixed:
+certificate is renewed all the same, and the next run tries the records
+again. To have them sooner, publish them once the cause is fixed:
 
 ```sh
 sudo certforge dane-publish --name mail

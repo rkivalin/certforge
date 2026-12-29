@@ -1,6 +1,7 @@
 //! What a dry run of the binary says and does, without a CA to ask.
 
-use std::fs;
+use std::fs::{self, Permissions};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -134,6 +135,39 @@ fn says_that_it_would_put_a_kept_certificate_in_place() {
     assert_eq!(said, 3, "{log}");
     assert_eq!(files(path), ["config.toml", "state"]);
     assert_eq!(files(&kept), ["mail.key", "mail.pem"]);
+}
+
+#[test]
+fn says_what_it_would_try_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let names = vec!["mail.example.com".to_owned()];
+    let certificate = rcgen::generate_simple_self_signed(names).unwrap();
+    fs::write(path.join("mail.pem"), certificate.cert.pem()).unwrap();
+    let key = certificate.signing_key.serialize_pem();
+    fs::write(path.join("mail.key"), key).unwrap();
+    fs::set_permissions(path.join("mail.key"), Permissions::from_mode(0o600)).unwrap();
+    fs::create_dir(path.join("state")).unwrap();
+    let state = r#"{"tlsa_to_publish": ["mail"], "inline_hooks_to_run": ["mail"]}"#;
+    fs::write(path.join("state/state.json"), state).unwrap();
+
+    let text = format!("{CONFIG}{DNS}{CERTIFICATE}{DANE}");
+    let output = certforge(path, &text, &["--dry-run", "renew"]);
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{log}");
+    for line in [
+        "dry-run: would try again to publish DANE TLSA records",
+        "dry-run: would run the inline hooks again",
+        "dry-run: would run command",
+        "only what an earlier run left undone is tried again",
+    ] {
+        assert_eq!(log.matches(line).count(), 1, "{line:?} in:\n{log}");
+    }
+    let said = log.matches("dry-run: would").count();
+    assert_eq!(said, 3, "{log}");
+    assert!(!log.contains("no certificate is due"), "{log}");
+    let after = fs::read_to_string(path.join("state/state.json")).unwrap();
+    assert_eq!(after, state);
 }
 
 #[test]

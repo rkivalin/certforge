@@ -1,10 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::config::Config;
+use crate::config::{CertificateConfig, Config};
 use crate::error::{Error, Result};
 use crate::files::{self, Attributes};
 use crate::permissions::{CERT_MODE, KEY_MODE};
@@ -13,7 +13,7 @@ use crate::permissions::{CERT_MODE, KEY_MODE};
 const STATE_MODE: u32 = 0o600;
 
 /// Persistent state for tracking pre-publication and pending operations.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct State {
     /// Pending key rotations keyed by certificate name.
     #[serde(default)]
@@ -22,10 +22,35 @@ pub struct State {
     /// they were then, keyed by certificate name.
     #[serde(default)]
     pub other_names: HashMap<String, Vec<String>>,
+    /// The names of the certificates whose TLSA records are still to be
+    /// published after a renewal.
+    #[serde(default)]
+    pub tlsa_to_publish: BTreeSet<String>,
+    /// The names of the certificates whose inline hooks haven't all succeeded
+    /// since a renewal.
+    #[serde(default)]
+    pub inline_hooks_to_run: BTreeSet<String>,
+    /// The names of the named hooks that a renewal triggered and that haven't
+    /// succeeded since.
+    #[serde(default)]
+    pub hooks_to_run: BTreeSet<String>,
+    #[serde(skip)]
+    pub last_saved: LastSaved,
+}
+
+/// What the state file has, as far as this process loaded or saved it. It is no
+/// part of the state itself, so it is the same in every comparison.
+#[derive(Debug, Default, Clone)]
+pub struct LastSaved(Option<Box<State>>);
+
+impl PartialEq for LastSaved {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// State for a pending key rotation with DANE pre-publication.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingRotation {
     /// Path to the pending key
     pub pending_key_path: PathBuf,
@@ -50,21 +75,77 @@ impl State {
         let path = state_dir.join("state.json");
         let data = match std::fs::read_to_string(&path) {
             Ok(data) => data,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self {
+                    last_saved: LastSaved(Some(Box::default())),
+                    ..Self::default()
+                });
+            }
             Err(e) => return Err(Error::State(format!("failed to read state file: {e}"))),
         };
-        let state: State = serde_json::from_str(&data)
+        let mut state: State = serde_json::from_str(&data)
             .map_err(|e| Error::State(format!("failed to parse state file: {e}")))?;
+        state.last_saved = LastSaved(Some(Box::new(state.clone())));
         Ok(state)
     }
 
+    /// Notes all that is to be done once a new certificate is in its place: its
+    /// TLSA records and its hooks, as far as it has them.
+    pub fn mark_steps(&mut self, certificate: &CertificateConfig) {
+        let name = &certificate.name;
+        if !certificate.dane.is_empty() {
+            self.tlsa_to_publish.insert(name.clone());
+        }
+        if !certificate.inline_hooks.is_empty() {
+            self.inline_hooks_to_run.insert(name.clone());
+        }
+        self.hooks_to_run.extend(certificate.hooks.iter().cloned());
+    }
+
+    /// Forgets the TLSA records and the hooks to try again that `config` doesn't
+    /// have any more.
+    pub fn forget_unconfigured(&mut self, config: &Config) {
+        let has = |name: &str, what: fn(&CertificateConfig) -> bool| {
+            let mut certificates = config.certificates.iter();
+            certificates.any(|certificate| certificate.name == name && what(certificate))
+        };
+        self.tlsa_to_publish
+            .retain(|name| has(name, |certificate| !certificate.dane.is_empty()));
+        self.inline_hooks_to_run
+            .retain(|name| has(name, |certificate| !certificate.inline_hooks.is_empty()));
+        self.hooks_to_run
+            .retain(|name| config.hook.iter().any(|hook| hook.name == *name));
+    }
+
+    /// Has the state in `state_dir` no longer say that the TLSA records of the
+    /// certificate `name` are to be published, if it does.
+    pub fn forget_tlsa(state_dir: &Path, name: &str) -> Result<()> {
+        let mut state = Self::load(state_dir)?;
+        if state.tlsa_to_publish.remove(name) {
+            state.save(state_dir)?;
+        }
+        Ok(())
+    }
+
+    /// Saves the state to the state directory if it isn't what was last loaded
+    /// or saved there.
+    pub fn save_changes(&mut self, state_dir: &Path) -> Result<()> {
+        if self.last_saved.0.as_deref() == Some(&*self) {
+            return Ok(());
+        }
+        self.save(state_dir)
+    }
+
     /// Save state to the state directory.
-    pub fn save(&self, state_dir: &Path) -> Result<()> {
+    pub fn save(&mut self, state_dir: &Path) -> Result<()> {
         let path = state_dir.join("state.json");
         let data = serde_json::to_string_pretty(self)
             .map_err(|e| Error::State(format!("failed to serialize state: {e}")))?;
         files::write(&path, data.as_bytes(), &Attributes::mode(STATE_MODE))
-            .map_err(|e| Error::State(format!("failed to write {}: {e}", path.display())))
+            .map_err(|e| Error::State(format!("failed to write {}: {e}", path.display())))?;
+        self.last_saved = LastSaved(None);
+        self.last_saved = LastSaved(Some(Box::new(self.clone())));
+        Ok(())
     }
 }
 
