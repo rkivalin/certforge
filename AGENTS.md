@@ -63,7 +63,10 @@ it, in the same commit, and the section with its last entry.
   rest, and the run ends with an error that names it all. `state.rs` keeps
   a key rotation, whose records are still to be published or wait for the
   TTL of the old ones, in `state.json` in the state directory, with its key
-  in `pending/`, until the certificate is issued.
+  in `pending/`, until the certificate is issued. It also keeps a
+  certificate that was issued and couldn't be put in place, with its key if
+  that is new, in `issued/`, where the next run takes it from in place of an
+  order.
 - `solver/` has a file for each challenge: `dns01.rs` adds and removes the
   TXT record, `http01.rs` serves the token from a server of its own or
   writes it under a webroot, and `tls_alpn01.rs` answers on TLS.

@@ -4,8 +4,10 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::files::{self, Attributes};
+use crate::permissions::{CERT_MODE, KEY_MODE};
 
 /// The mode of the state file, which certforge alone reads.
 const STATE_MODE: u32 = 0o600;
@@ -59,5 +61,100 @@ impl State {
             .map_err(|e| Error::State(format!("failed to serialize state: {e}")))?;
         files::write(&path, data.as_bytes(), &Attributes::mode(STATE_MODE))
             .map_err(|e| Error::State(format!("failed to write {}: {e}", path.display())))
+    }
+}
+
+/// A certificate that the CA issued and that couldn't be put in its place,
+/// which is kept in files of its own in the state directory.
+pub struct Issued {
+    /// The certificate chain.
+    pub cert_pem: String,
+    /// The private key, if it is a new one that isn't in its place either.
+    pub key: Option<Vec<u8>>,
+}
+
+impl Issued {
+    /// What the names of the files end with, of the certificate and of its key.
+    const SUFFIXES: [&str; 2] = [".pem", ".key"];
+
+    fn directory(state_dir: &Path) -> PathBuf {
+        state_dir.join("issued")
+    }
+
+    /// The files of the certificate `name` and of its key.
+    fn paths(state_dir: &Path, name: &str) -> [PathBuf; 2] {
+        Self::SUFFIXES.map(|suffix| Self::directory(state_dir).join(format!("{name}{suffix}")))
+    }
+
+    /// Removes what is kept for the certificates that `config` doesn't have any
+    /// more, or, with `dry_run`, logs that it would.
+    pub fn remove_unconfigured(state_dir: &Path, config: &Config, dry_run: bool) {
+        let entries = std::fs::read_dir(Self::directory(state_dir));
+        for entry in entries.into_iter().flatten().flatten() {
+            let file = entry.file_name();
+            let file = file.to_str().unwrap_or_default();
+            let mut suffixes = Self::SUFFIXES.iter();
+            let name = suffixes.find_map(|suffix| file.strip_suffix(suffix));
+            let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
+            let gone = |name| config.certificates.iter().all(|cert| cert.name != name);
+            if !is_file || !name.is_some_and(gone) {
+                continue;
+            }
+            let path = entry.path();
+            if dry_run {
+                tracing::info!(path = %path.display(), "dry-run: would remove a kept file of a certificate that isn't configured");
+            } else if let Err(e) = std::fs::remove_file(&path) {
+                tracing::warn!(path = %path.display(), error = %e, "failed to remove a file of a kept certificate");
+            } else {
+                tracing::info!(path = %path.display(), "removed a kept file of a certificate that isn't configured");
+            }
+        }
+    }
+
+    /// Reads what is kept for the certificate `name`, if anything is.
+    pub fn load(state_dir: &Path, name: &str) -> Result<Option<Self>> {
+        let read = |path: &Path| match std::fs::read(path) {
+            Ok(data) => Ok(Some(data)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Error::State(format!(
+                "failed to read {}: {e}",
+                path.display()
+            ))),
+        };
+        let [cert_path, key_path] = Self::paths(state_dir, name);
+        let Some(cert_pem) = read(&cert_path)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            cert_pem: String::from_utf8_lossy(&cert_pem).into_owned(),
+            key: read(&key_path)?,
+        }))
+    }
+
+    /// Keeps the certificate `name`, in place of one that may be there. An
+    /// error leaves nothing of it.
+    pub fn save(&self, state_dir: &Path, name: &str) -> Result<()> {
+        Self::remove(state_dir, name);
+        let [cert_path, key_path] = Self::paths(state_dir, name);
+        let write = |path: &Path, data: &[u8], mode| {
+            files::write(path, data, &Attributes::mode(mode))
+                .map_err(|e| Error::State(format!("failed to write {}: {e}", path.display())))
+        };
+        let key = self.key.as_ref();
+        key.map_or(Ok(()), |key| write(&key_path, key, KEY_MODE))
+            .and_then(|()| write(&cert_path, self.cert_pem.as_bytes(), CERT_MODE))
+            .inspect_err(|_| Self::remove(state_dir, name))
+    }
+
+    /// Removes what is kept for the certificate `name`, if anything is, and
+    /// logs a warning when it can't.
+    pub fn remove(state_dir: &Path, name: &str) {
+        for path in Self::paths(state_dir, name) {
+            if let Err(e) = std::fs::remove_file(&path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(path = %path.display(), error = %e, "failed to remove a file of a kept certificate");
+            }
+        }
     }
 }

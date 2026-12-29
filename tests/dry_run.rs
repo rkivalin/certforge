@@ -107,6 +107,36 @@ fn says_what_it_would_do_and_does_nothing() {
 }
 
 #[test]
+fn says_that_it_would_put_a_kept_certificate_in_place() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let names = vec!["mail.example.com".to_owned()];
+    let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let certificate = rcgen::CertificateParams::new(names).unwrap();
+    let certificate = certificate.self_signed(&pair).unwrap();
+    let kept = path.join("state/issued");
+    fs::create_dir_all(&kept).unwrap();
+    fs::write(kept.join("mail.pem"), certificate.pem()).unwrap();
+    fs::write(kept.join("mail.key"), pair.serialize_pem()).unwrap();
+
+    let text = format!("{CONFIG}{CERTIFICATE}");
+    let output = certforge(path, &text, &["--dry-run", "renew"]);
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{log}");
+    for line in [
+        "dry-run: would put the certificate in place that an earlier run kept",
+        "dry-run: would write a new private key",
+        "dry-run: would run command",
+    ] {
+        assert_eq!(log.matches(line).count(), 1, "{line:?} in:\n{log}");
+    }
+    let said = log.matches("dry-run: would").count();
+    assert_eq!(said, 3, "{log}");
+    assert_eq!(files(path), ["config.toml", "state"]);
+    assert_eq!(files(&kept), ["mail.key", "mail.pem"]);
+}
+
+#[test]
 fn leaves_the_account_alone() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

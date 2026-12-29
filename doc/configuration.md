@@ -458,7 +458,7 @@ The options come before the command, as in `certforge --dry-run renew`.
 - `--config FILE`, `-c FILE`: the configuration file. Default:
   `/etc/certforge/config.toml`.
 - `--state-dir DIR`: the directory of the state that certforge keeps
-  between runs, which is a key rotation that waits for its TLSA records
+  between runs, such as a key rotation that waits for its TLSA records
   ([Key rotation](dane.md#key-rotation)). Default: `/var/lib/certforge`.
 - `--dry-run`, `-n`: the command says what it would do, and does none of it
   ([A dry run](#a-dry-run)).

@@ -197,7 +197,8 @@ A failed renewal is logged at `error`, as `certificate renewal failed`, with
 the name of the certificate and why ([Troubleshooting](troubleshooting.md)).
 One that fails before the CA issues the certificate leaves the certificate
 and the key as they were. The other certificates go on, and the next run
-tries it again.
+tries it again. A certificate that was issued and couldn't be written is
+kept, and the next run puts it in place without a new order.
 
 Once it has tried every certificate, `renew` exits with the status 1 if
 anything failed, and so does `issue`: a renewal, the TLSA records of a

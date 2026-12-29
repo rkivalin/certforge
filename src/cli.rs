@@ -38,7 +38,8 @@ pub struct Cli {
 
     /// The directory of the state that certforge keeps between runs
     ///
-    /// It holds a key rotation that waits for its TLSA records.
+    /// It holds what the next run goes on with, such as a key rotation that
+    /// waits for its TLSA records.
     #[arg(long, value_name = "DIR", default_value = "/var/lib/certforge")]
     pub state_dir: PathBuf,
 

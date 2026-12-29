@@ -2,6 +2,7 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{self, EcdsaKeyPair, KeyPair as _, RsaKeyPair};
 use rsa::pkcs8::EncodePrivateKey as _;
 
+use crate::certs::CertInfo;
 use crate::config::KeyType;
 use crate::credentials;
 use crate::error::{Error, Result};
@@ -101,6 +102,11 @@ impl CertKeyPair {
     /// Encode the private key as PEM.
     pub fn to_pem(&self) -> String {
         pem::encode(&pem::Pem::new("PRIVATE KEY", self.pkcs8_der.clone()))
+    }
+
+    /// Whether `cert` is a certificate of this key.
+    pub fn fits(&self, cert: &CertInfo) -> Result<bool> {
+        Ok(self.spki_der()? == cert.spki_der)
     }
 
     /// Extract the SubjectPublicKeyInfo (SPKI) in DER format.
@@ -223,7 +229,6 @@ fn encode_asn1_length(len: usize, buf: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::certs::CertInfo;
 
     #[test]
     fn generate_ecdsa_p256() {
@@ -267,6 +272,9 @@ mod tests {
             let certificate = rcgen::CertificateParams::default().self_signed(&pair);
             let certificate = CertInfo::from_pem(&certificate.unwrap().pem()).unwrap();
             assert_eq!(key.spki_der().unwrap(), certificate.spki_der, "{key_type}");
+            assert!(key.fits(&certificate).unwrap(), "{key_type}");
+            let other = CertKeyPair::generate(&key_type).unwrap();
+            assert!(!other.fits(&certificate).unwrap(), "{key_type}");
         }
     }
 

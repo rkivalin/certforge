@@ -20,7 +20,7 @@ use crate::solver::Solver;
 use crate::solver::dns01::Dns01Solver;
 use crate::solver::http01::{Http01StandaloneSolver, Http01WebrootSolver};
 use crate::solver::tls_alpn01::TlsAlpn01Solver;
-use crate::state::{PendingRotation, State};
+use crate::state::{Issued, PendingRotation, State};
 
 /// The solvers of a configuration, by their names.
 type Solvers = HashMap<String, Box<dyn Solver>>;
@@ -120,6 +120,10 @@ async fn run_at(
         solvers: build_solvers(config)?,
     };
 
+    if name.is_none() {
+        Issued::remove_unconfigured(state_dir, config, dry_run);
+    }
+
     // Ensure file permissions on existing files before renewal
     for cert_config in &certificates {
         if let Err(e) = permissions::ensure_permissions(cert_config, dry_run) {
@@ -134,8 +138,8 @@ async fn run_at(
     for cert_config in certificates {
         let preparation = prepare_renewal(&run, cert_config, &mut state).await;
         any_due |= !matches!(preparation, Ok(Preparation::NotDue));
-        let renewal = match preparation {
-            Ok(Preparation::Ready(renewal)) => renewal,
+        let ready = match preparation {
+            Ok(Preparation::Ready(ready)) => *ready,
             Ok(Preparation::NotDue | Preparation::Deferred) => continue,
             Err(e) => {
                 failures.push(format!("the renewal of {}", cert_config.name));
@@ -145,20 +149,28 @@ async fn run_at(
         };
 
         if dry_run {
-            if !account_checked && !AcmeClient::has_account(&config.acme).await? {
-                tracing::info!(directory = %config.acme.directory_url, "dry-run: would register an ACME account");
+            if matches!(ready, Ready::Order(_)) && !account_checked {
+                if !AcmeClient::has_account(&config.acme).await? {
+                    tracing::info!(directory = %config.acme.directory_url, "dry-run: would register an ACME account");
+                }
+                account_checked = true;
             }
-            account_checked = true;
-            describe_renewal(cert_config, &renewal).await;
+            describe_renewal(cert_config, &ready).await;
             pending_hooks.extend(cert_config.hooks.iter().cloned());
             continue;
         }
 
-        let acme = match &account {
-            Some(acme) => acme,
-            None => account.insert(AcmeClient::new(&config.acme, builder).await?),
+        let result = match ready {
+            Ready::Order(renewal) => {
+                let acme = match &account {
+                    Some(acme) => acme,
+                    None => account.insert(AcmeClient::new(&config.acme, builder).await?),
+                };
+                issue_certificate(&run, acme, cert_config, renewal, &mut state).await
+            }
+            Ready::Kept(kept) => install_kept(&run, cert_config, kept, &mut state).await,
         };
-        match issue_certificate(&run, acme, cert_config, renewal, &mut state).await {
+        match result {
             Ok(failed) => {
                 tracing::info!(name = %cert_config.name, "certificate renewed successfully");
                 state_dirty = true;
@@ -212,8 +224,26 @@ enum Preparation<'a> {
     NotDue,
     /// A key rotation waits for the TTL of its TLSA records.
     Deferred,
-    /// The certificate is to be ordered.
-    Ready(Box<Renewal<'a>>),
+    /// The certificate is to be renewed.
+    Ready(Box<Ready<'a>>),
+}
+
+/// Where a new certificate comes from.
+enum Ready<'a> {
+    /// It is to be ordered.
+    Order(Renewal<'a>),
+    /// An earlier run ordered it and couldn't put it in place.
+    Kept(Kept),
+}
+
+/// A certificate that was issued and isn't in its place.
+struct Kept {
+    cert_pem: String,
+    cert_attributes: Attributes,
+    /// Its key, unless that is in its place, and what becomes of a key that is
+    /// there.
+    key: Option<(CertKeyPair, Existing)>,
+    key_attributes: Attributes,
 }
 
 /// What the order of a certificate needs.
@@ -230,10 +260,11 @@ struct Renewal<'a> {
 }
 
 /// Looks at whether a certificate is due, which it always is with `force`, and
-/// gets all that its order needs, without asking the CA. The TLSA records of a
-/// key rotation are published here, a new key is written beside its place, and a
-/// certificate that couldn't be written is an error, except in a dry run, which
-/// writes nothing.
+/// gets all that its order needs, without asking the CA. A certificate that an
+/// earlier run kept takes the place of an order, except with `force`. The TLSA
+/// records of a key rotation are published here, a new key is written beside its
+/// place, and a certificate that couldn't be written is an error, except in a
+/// dry run, which writes nothing.
 async fn prepare_renewal<'a>(
     run: &Run<'a>,
     cert_config: &'a CertificateConfig,
@@ -246,6 +277,10 @@ async fn prepare_renewal<'a>(
         dry_run,
         ..
     } = run;
+
+    if let Some(kept) = take_kept(run, cert_config, state).await? {
+        return Ok(Preparation::Ready(Box::new(Ready::Kept(kept))));
+    }
 
     // Check pending key rotation
     if let Some(pending) = state.pending_rotations.get(&cert_config.name) {
@@ -340,21 +375,113 @@ async fn prepare_renewal<'a>(
         }
     };
 
-    Ok(Preparation::Ready(Box::new(Renewal {
+    Ok(Preparation::Ready(Box::new(Ready::Order(Renewal {
         key,
         csr,
         solver_names,
         desired_types,
         cert_attributes,
         staged_key,
-    })))
+    }))))
+}
+
+/// The certificate that an earlier run kept, if there is one to use. One that
+/// can't be used is removed, except in a dry run. With `force`, it stays until
+/// another certificate is in place or kept.
+async fn take_kept(
+    run: &Run<'_>,
+    cert_config: &CertificateConfig,
+    state: &State,
+) -> Result<Option<Kept>> {
+    let name = &cert_config.name;
+    let reason = match Issued::load(run.state_dir, name) {
+        Ok(None) => return Ok(None),
+        _ if run.force => {
+            tracing::info!(%name, "passing over the certificate that an earlier run kept, as the renewal is forced");
+            return Ok(None);
+        }
+        Ok(Some(issued)) => match check_kept(cert_config, issued, state).await? {
+            Ok(kept) => return Ok(Some(kept)),
+            Err(reason) => reason,
+        },
+        Err(e) => e.to_string(),
+    };
+    if run.dry_run {
+        tracing::info!(%name, %reason, "dry-run: would remove the certificate that an earlier run kept");
+    } else {
+        tracing::warn!(%name, %reason, "removing the certificate that an earlier run kept");
+        Issued::remove(run.state_dir, name);
+    }
+    Ok(None)
+}
+
+/// What a kept certificate needs to be put in place, or why it can't be used.
+/// Fails when that can't be told, as the key in its place doesn't load.
+async fn check_kept(
+    cert_config: &CertificateConfig,
+    issued: Issued,
+    state: &State,
+) -> Result<std::result::Result<Kept, String>> {
+    let cert = match CertInfo::from_pem(&issued.cert_pem) {
+        Ok(cert) => cert,
+        Err(e) => return Ok(Err(e.to_string())),
+    };
+    if let Some(change) = cert.name_change(&cert_config.domains) {
+        return Ok(Err(format!("domains changed: {change}")));
+    }
+    if cert.expires_within_days(cert_config.renew_before_days) {
+        let days = cert.days_until_expiry();
+        return Ok(Err(format!("it expires in {days} days")));
+    }
+
+    let key = match &issued.key {
+        Some(key) => match CertKeyPair::from_pem_or_der(key, &cert_config.key_type) {
+            Ok(key) if key.fits(&cert)? => Some(key),
+            Ok(_) => return Ok(Err("its key doesn't match".to_owned())),
+            Err(e) => return Ok(Err(e.to_string())),
+        },
+        None => None,
+    };
+    let rotates = cert_config.rotate_key || state.pending_rotations.contains_key(&cert_config.name);
+    let key = match key {
+        Some(key) if rotates => Some((key, Existing::Replace)),
+        key => match (load_key(cert_config).await, key) {
+            (Ok(current), _) if current.fits(&cert)? => None,
+            (Ok(current), Some(key)) if current.key_type != cert_config.key_type => {
+                Some((key, Existing::Replace))
+            }
+            (Ok(_), _) => {
+                return Ok(Err("it isn't for the key that is in place".to_owned()));
+            }
+            (Err(Error::CredentialNotFound { .. }), Some(key)) => Some((key, Existing::Refuse)),
+            (Err(Error::CredentialNotFound { .. }), None) => {
+                return Ok(Err("its key is gone".to_owned()));
+            }
+            (Err(e), _) => return Err(e),
+        },
+    };
+    Ok(Ok(Kept {
+        cert_pem: issued.cert_pem,
+        cert_attributes: permissions::of_cert(cert_config)?,
+        key,
+        key_attributes: permissions::of_key(cert_config)?,
+    }))
 }
 
 /// Logs what a run that isn't dry would do for a certificate that is due.
-async fn describe_renewal(cert_config: &CertificateConfig, renewal: &Renewal<'_>) {
+async fn describe_renewal(cert_config: &CertificateConfig, ready: &Ready<'_>) {
     let name = &cert_config.name;
-    tracing::info!(%name, domains = ?cert_config.domains, "dry-run: would issue certificate");
-    if renewal.key.save.is_some() {
+    let new_key = match ready {
+        Ready::Order(renewal) => {
+            tracing::info!(%name, domains = ?cert_config.domains, "dry-run: would issue certificate");
+            renewal.key.save.is_some()
+        }
+        Ready::Kept(kept) => {
+            tracing::info!(%name, "dry-run: would put the certificate in place that an earlier run kept");
+            kept.key.is_some()
+        }
+    };
+    if new_key {
         tracing::info!(%name, "dry-run: would write a new private key");
     }
     for dane_config in &cert_config.dane {
@@ -364,28 +491,77 @@ async fn describe_renewal(cert_config: &CertificateConfig, renewal: &Renewal<'_>
 }
 
 /// Orders a certificate, writes it, publishes its TLSA records and runs its
-/// inline hooks. Returns what failed after its files were written.
+/// inline hooks. Returns what failed after its files were written. When they
+/// can't be written, what was issued is kept for the next run.
 async fn issue_certificate(
     run: &Run<'_>,
     acme: &AcmeClient,
     cert_config: &CertificateConfig,
-    renewal: Box<Renewal<'_>>,
+    mut renewal: Renewal<'_>,
     state: &mut State,
 ) -> Result<Vec<String>> {
-    let &Run {
-        config,
-        state_dir,
-        ref solvers,
-        ..
-    } = run;
+    let cert_pem = order_certificate(run, acme, cert_config, &renewal).await?;
+    let staged_key = renewal.staged_key.take();
+    if let Err(e) = install(cert_config, &cert_pem, &renewal.cert_attributes, staged_key) {
+        keep_issued(run, cert_config, cert_pem, &renewal.key);
+        return Err(e);
+    }
+    Ok(finish_renewal(run, cert_config, &cert_pem, state).await)
+}
+
+/// Puts a certificate that an earlier run kept in its place, and goes on as
+/// [`issue_certificate`] does.
+async fn install_kept(
+    run: &Run<'_>,
+    cert_config: &CertificateConfig,
+    kept: Kept,
+    state: &mut State,
+) -> Result<Vec<String>> {
+    tracing::info!(name = %cert_config.name, "putting the certificate in place that an earlier run kept");
+    let staged_key = match &kept.key {
+        Some((key, existing)) => {
+            let staged = stage_key(key, cert_config, &kept.key_attributes).await?;
+            Some((staged, *existing))
+        }
+        None => None,
+    };
+    install(
+        cert_config,
+        &kept.cert_pem,
+        &kept.cert_attributes,
+        staged_key,
+    )?;
+    Ok(finish_renewal(run, cert_config, &kept.cert_pem, state).await)
+}
+
+/// Keeps a certificate that couldn't be put in place, with its key if that is
+/// new.
+fn keep_issued(run: &Run<'_>, cert_config: &CertificateConfig, cert_pem: String, key: &KeyResult) {
+    let name = &cert_config.name;
+    let key = key.save.map(|_| key.key.to_pem().into_bytes());
+    match (Issued { cert_pem, key }).save(run.state_dir, name) {
+        Ok(()) => {
+            tracing::info!(%name, "kept the issued certificate, which the next run puts in place");
+        }
+        Err(e) => {
+            tracing::error!(%name, error = %e, "failed to keep the issued certificate");
+        }
+    }
+}
+
+/// Orders a certificate at the CA and returns its chain.
+async fn order_certificate(
+    run: &Run<'_>,
+    acme: &AcmeClient,
+    cert_config: &CertificateConfig,
+    renewal: &Renewal<'_>,
+) -> Result<String> {
     let Renewal {
         csr,
         solver_names,
         desired_types,
-        cert_attributes,
-        staged_key,
         ..
-    } = *renewal;
+    } = renewal;
 
     // Create ACME order
     tracing::debug!(name = %cert_config.name, domains = ?cert_config.domains, "creating ACME order");
@@ -395,9 +571,9 @@ async fn issue_certificate(
 
     let mut presented = Vec::new();
     let order_result = async {
-        let challenges = AcmeClient::collect_challenges(&mut order, &desired_types).await?;
+        let challenges = AcmeClient::collect_challenges(&mut order, desired_types).await?;
         for (domain, challenge) in challenges {
-            let solver = &solvers[solver_names[domain]];
+            let solver = &run.solvers[solver_names[domain]];
             solver.present(&challenge).await?;
             presented.push((solver, challenge));
         }
@@ -413,7 +589,7 @@ async fn issue_certificate(
 
         if !presented.is_empty() {
             tracing::debug!(name = %cert_config.name, "setting challenges ready");
-            AcmeClient::set_challenges_ready(&mut order, &desired_types).await?;
+            AcmeClient::set_challenges_ready(&mut order, desired_types).await?;
         }
 
         tracing::debug!(name = %cert_config.name, "finalizing order");
@@ -431,22 +607,29 @@ async fn issue_certificate(
         }
     }
 
-    let cert_pem = order_result?;
+    order_result
+}
 
-    let cert = Staged::new(
-        &cert_config.cert_path,
-        cert_pem.as_bytes(),
-        &cert_attributes,
-    )
-    .map_err(|e| cert_write_error(cert_config, e))?;
-    put_in_place(staged_key, cert, cert_config)?;
+/// Does what follows once a new certificate is in its place: ends its key
+/// rotation, publishes its TLSA records and runs its inline hooks. Returns what
+/// failed.
+async fn finish_renewal(
+    run: &Run<'_>,
+    cert_config: &CertificateConfig,
+    cert_pem: &str,
+    state: &mut State,
+) -> Vec<String> {
+    let &Run {
+        config, state_dir, ..
+    } = run;
+    Issued::remove(state_dir, &cert_config.name);
     finish_rotation(state, state_dir, &cert_config.name);
 
     let mut failures = Vec::new();
 
     // Publish DANE TLSA records (non-fatal: don't block hooks if DANE fails)
     if !cert_config.dane.is_empty() {
-        match CertInfo::from_pem(&cert_pem) {
+        match CertInfo::from_pem(cert_pem) {
             Ok(cert_info) => {
                 for dane_config in &cert_config.dane {
                     if let Err(e) = async {
@@ -485,7 +668,7 @@ async fn issue_certificate(
         }
     }
 
-    Ok(failures)
+    failures
 }
 
 /// Key determination result.
@@ -585,13 +768,7 @@ async fn determine_key(
     }
 
     // Load existing key or generate if first time
-    match CertKeyPair::load(
-        cert_config.key_credential.as_deref(),
-        cert_config.key_path.as_deref(),
-        &cert_config.key_type,
-    )
-    .await
-    {
+    match load_key(cert_config).await {
         Ok(key) if key.key_type == cert_config.key_type => Ok(Some(KeyResult { key, save: None })),
         Ok(key) => {
             tracing::info!(name = %cert_config.name, from = %key.key_type, to = %cert_config.key_type, "key_type changed, generating new key pair");
@@ -609,6 +786,16 @@ async fn determine_key(
         }
         Err(e) => Err(e),
     }
+}
+
+/// Loads the key that is in the place that the configuration names.
+async fn load_key(cert_config: &CertificateConfig) -> Result<CertKeyPair> {
+    CertKeyPair::load(
+        cert_config.key_credential.as_deref(),
+        cert_config.key_path.as_deref(),
+        &cert_config.key_type,
+    )
+    .await
 }
 
 fn load_pending_key(
@@ -663,6 +850,19 @@ async fn stage_key(
     )
     .await
     .map_err(|e| key_write_error(cert_config, e))
+}
+
+/// Writes a new certificate and puts it in its place, with its key if that is
+/// new.
+fn install(
+    cert_config: &CertificateConfig,
+    cert_pem: &str,
+    attributes: &Attributes,
+    key: Option<(Staged, Existing)>,
+) -> Result<()> {
+    let cert = Staged::new(&cert_config.cert_path, cert_pem.as_bytes(), attributes)
+        .map_err(|e| cert_write_error(cert_config, e))?;
+    put_in_place(key, cert, cert_config)
 }
 
 /// Puts a new certificate in its place, and the new key before it if there is
@@ -1196,8 +1396,11 @@ pre_publish = true
         let mut state = State::default();
         let certificate = &config.certificates[0];
         let preparation = prepare_renewal(&run, certificate, &mut state).await;
-        let Ok(Preparation::Ready(renewal)) = preparation else {
+        let Ok(Preparation::Ready(ready)) = preparation else {
             panic!("the certificate isn't ready to be ordered");
+        };
+        let Ready::Order(renewal) = *ready else {
+            panic!("a kept certificate is used in a forced renewal");
         };
         let result = issue_certificate(&run, &acme, certificate, renewal, &mut state).await;
         let lines = journal.lock().unwrap().clone();
@@ -1555,9 +1758,9 @@ pre_publish = true
         found
     }
 
-    /// Checks that a dry run of `renew --force` ends well, asks the CA and the
-    /// DNS server at `dns` nothing, and changes nothing in `directory`, whose
-    /// files are made read-only for it.
+    /// Checks that a dry run of `renew`, with `--force` and without, ends well,
+    /// asks the CA and the DNS server at `dns` nothing, and changes nothing in
+    /// `directory`, whose files are made read-only for it.
     async fn assert_dry(
         what: &str,
         ca: &TestCa,
@@ -1575,11 +1778,14 @@ pre_publish = true
         set_mode(0o555);
         let (before, requests) = (snapshot(directory), ca.requests());
         let state = directory.join("state");
-        let result = run_at(&|| ca.builder(), config, &state, None, true, true).await;
+        let mut results = Vec::new();
+        for force in [true, false] {
+            results.push(run_at(&|| ca.builder(), config, &state, None, force, true).await);
+        }
         let after = snapshot(directory);
         set_mode(0o755);
 
-        assert!(result.is_ok(), "{what}: {result:?}");
+        assert!(results.iter().all(Result::is_ok), "{what}: {results:?}");
         for path in before.keys().chain(after.keys()) {
             let same = before.get(path) == after.get(path);
             assert!(same, "{what}: the run changed {}", path.display());
@@ -1654,6 +1860,13 @@ pre_publish = true
         }
         fs::remove_file(&pending).unwrap();
         assert_dry("a rotation without its key", &ca, &dns, &rotates, directory).await;
+
+        let cert_pem = fs::read_to_string(directory.join("mail.pem")).unwrap();
+        for cert_pem in [cert_pem, "broken".to_owned()] {
+            let key = Some(fs::read(directory.join("mail.key")).unwrap());
+            Issued { cert_pem, key }.save(&state_dir, "mail").unwrap();
+            assert_dry("a kept certificate", &ca, &dns, &keeps, directory).await;
+        }
     }
 
     #[tokio::test]
@@ -1725,6 +1938,220 @@ pre_publish = true
                 assert!(!directory.join(file).exists(), "{what}: {file}");
             }
         }
+    }
+
+    /// The names of the files that are kept in the state directory of a test.
+    fn kept(directory: &Path) -> Vec<String> {
+        let Ok(files) = fs::read_dir(directory.join("state/issued")) else {
+            return Vec::new();
+        };
+        let files = files.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        let mut files: Vec<String> = files.collect();
+        files.sort();
+        files
+    }
+
+    #[tokio::test]
+    async fn keeps_what_was_issued_until_it_can_be_put_in_place() {
+        let failed = Some("1 failed: the renewal of mail");
+        let rotates = format!("{MAIL}rotate_key = true\n");
+        for (what, table, with_key) in [
+            ("the first key", MAIL, true),
+            ("the key that is there", MAIL, false),
+            ("a rotated key", &rotates, true),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let directory = directory.path();
+            let (key, cert) = (directory.join("mail.key"), directory.join("mail.pem"));
+            let old = CertKeyPair::generate(&KeyType::EcdsaP256).unwrap().to_pem();
+            let old = (what != "the first key").then_some(old);
+            if let Some(old) = &old {
+                fs::write(&key, old).unwrap();
+            }
+            let config = config(directory, table);
+            let ca = TestCa::default();
+            // A directory can't be replaced by a file.
+            let path = cert.clone();
+            ca.when_issuing(move || fs::create_dir(&path).unwrap());
+
+            // The second run finds that it still can't be written.
+            for run in 1..=2 {
+                let error = renew(&ca, &config, directory).await;
+                assert_eq!(error.as_deref(), failed, "{what}, run {run}");
+                assert_eq!(ca.orders().len(), 1, "{what}: orders after run {run}");
+                assert_eq!(fs::read_to_string(&key).ok(), old, "{what}, run {run}");
+                let files: &[&str] = if with_key {
+                    &["mail.key", "mail.pem"]
+                } else {
+                    &["mail.pem"]
+                };
+                assert_eq!(kept(directory), files, "{what}: kept after run {run}");
+            }
+            if with_key {
+                let metadata = fs::metadata(directory.join("state/issued/mail.key")).unwrap();
+                assert_eq!(metadata.permissions().mode() & 0o7777, KEY_MODE);
+            }
+
+            fs::remove_dir(&cert).unwrap();
+            assert_eq!(renew(&ca, &config, directory).await, None, "{what}");
+            assert_eq!(spki_of_key(&key), spki_of_cert(&cert), "{what}");
+            assert_eq!(kept(directory), [""; 0], "{what}: kept once it is in place");
+            assert_eq!(renew(&ca, &config, directory).await, None, "{what}");
+            assert_eq!(ca.orders().len(), 1, "{what}: the kept one takes an order");
+        }
+    }
+
+    #[tokio::test]
+    async fn keeps_a_certificate_until_a_forced_renewal_has_another() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let config = config(directory, MAIL);
+        let ca = TestCa::default();
+        let cert = directory.join("mail.pem");
+        let path = cert.clone();
+        ca.when_issuing(move || fs::create_dir(&path).unwrap());
+        let failed = Some("1 failed: the renewal of mail");
+        assert_eq!(renew(&ca, &config, directory).await.as_deref(), failed);
+        let files = || ["mail.pem", "mail.key"].map(|f| directory.join("state/issued").join(f));
+        let first = files().map(|file| fs::read(file).unwrap());
+
+        // Its path still can't be written, so nothing is ordered.
+        let state = directory.join("state");
+        let force = async || run_at(&|| ca.builder(), &config, &state, None, true, false).await;
+        assert!(force().await.is_err());
+        assert_eq!(ca.orders().len(), 1);
+        let after = files().map(|file| fs::read(file).unwrap());
+        assert_eq!(after, first, "the kept certificate is as it was");
+
+        fs::remove_dir(&cert).unwrap();
+        assert!(force().await.is_err());
+        assert_eq!(ca.orders().len(), 2);
+        let second = files().map(|file| fs::read(file).unwrap());
+        assert_ne!(second[0], first[0], "the new one is kept in its place");
+
+        fs::remove_dir(&cert).unwrap();
+        ca.when_issuing(|| ());
+        force().await.unwrap();
+        assert_eq!(ca.orders().len(), 3);
+        assert_eq!(kept(directory), [""; 0], "another is in place");
+    }
+
+    #[tokio::test]
+    async fn removes_what_is_kept_for_a_certificate_that_is_gone() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let (state, issued) = (directory.join("state"), directory.join("state/issued"));
+        let config = config(directory, MAIL);
+        let ca = TestCa::default();
+        issue(&ca, &config, directory).await;
+        fs::create_dir_all(issued.join("sub.key")).unwrap();
+        for file in [
+            "gone.pem",
+            "gone.key",
+            "gone.txt",
+            "mail.key",
+            "sub.key/gone.key",
+        ] {
+            fs::write(issued.join(file), "").unwrap();
+        }
+        std::os::unix::fs::symlink("gone.txt", issued.join("link.pem")).unwrap();
+        fs::create_dir_all(state.join("pending")).unwrap();
+        fs::write(state.join("pending/gone.key"), "").unwrap();
+
+        let run = async |name, dry_run| {
+            run_at(&|| ca.builder(), &config, &state, name, false, dry_run)
+                .await
+                .unwrap();
+            kept(directory)
+        };
+        let others = ["gone.txt", "link.pem", "mail.key", "sub.key"];
+        let mut all = others.to_vec();
+        all.extend(["gone.key", "gone.pem"]);
+        all.sort();
+        assert_eq!(run(None, true).await, all, "after a dry run");
+        assert_eq!(
+            run(Some("mail"), false).await,
+            all,
+            "after a run with a name"
+        );
+        assert_eq!(run(None, false).await, others);
+        assert!(issued.join("sub.key/gone.key").exists());
+        assert!(state.join("pending/gone.key").exists());
+    }
+
+    #[tokio::test]
+    async fn orders_another_when_the_kept_certificate_cant_be_used() {
+        let new_key = || CertKeyPair::generate(&KeyType::EcdsaP256).unwrap();
+        let issued = |domain: &str, days: u64, key: &CertKeyPair| {
+            let pair = rcgen::KeyPair::from_pem(&key.to_pem()).unwrap();
+            crate::test_ca::issue_for(&[domain.to_owned()], &pair, days)
+        };
+        let (own, other) = (new_key(), new_key());
+        let right = issued("mail.example.com", 90, &own);
+        let (own_key, other_key) = (Some(&own), Some(&other));
+        // The certificate, the key that is kept with it and the one in place.
+        let cases = [
+            (
+                "expiring",
+                issued("mail.example.com", 20, &own),
+                own_key,
+                None,
+            ),
+            (
+                "for others",
+                issued("imap.example.com", 90, &own),
+                own_key,
+                None,
+            ),
+            ("with another key", right.clone(), other_key, None),
+            ("without its key", right.clone(), None, None),
+            ("not for the key in place", right.clone(), None, other_key),
+            (
+                "passing over a key in place",
+                right.clone(),
+                own_key,
+                other_key,
+            ),
+            ("broken", "-----BEGIN".to_owned(), own_key, None),
+            ("passed over by force", right.clone(), own_key, None),
+        ];
+        for (what, cert_pem, key, in_place) in cases {
+            let directory = tempfile::tempdir().unwrap();
+            let directory = directory.path();
+            let key_path = directory.join("mail.key");
+            if let Some(key) = in_place {
+                fs::write(&key_path, key.to_pem()).unwrap();
+            }
+            let key = key.map(|key| key.to_pem().into_bytes());
+            let state = directory.join("state");
+            Issued { cert_pem, key }.save(&state, "mail").unwrap();
+            let config = config(directory, MAIL);
+            let ca = TestCa::default();
+            if what == "passed over by force" {
+                issue(&ca, &config, directory).await;
+            } else {
+                assert_eq!(renew(&ca, &config, directory).await, None, "{what}");
+            }
+            assert_eq!(ca.orders().len(), 1, "{what}: orders");
+            assert_eq!(kept(directory), [""; 0], "{what}: kept files");
+            let cert = spki_of_cert(&directory.join("mail.pem"));
+            assert_eq!(spki_of_key(&key_path), cert, "{what}");
+            if let Some(key) = in_place {
+                assert_eq!(key.spki_der().unwrap(), cert, "{what}: the key is replaced");
+            }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let (cert_pem, key) = (right, None);
+        let state = directory.join("state");
+        Issued { cert_pem, key }.save(&state, "mail").unwrap();
+        fs::write(directory.join("mail.key"), "not a key").unwrap();
+        let ca = TestCa::default();
+        let error = renew(&ca, &config(directory, MAIL), directory).await;
+        assert_eq!(error.as_deref(), Some("1 failed: the renewal of mail"));
+        assert_eq!(ca.requests(), 0);
+        assert_eq!(kept(directory), ["mail.pem"], "its key may load again");
     }
 
     #[tokio::test]
