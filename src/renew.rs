@@ -1781,6 +1781,41 @@ pre_publish = true
         assert_eq!(journal, both);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn cleans_up_what_it_presented_when_the_ca_stops_answering() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let config = config(directory, MAIL);
+        let ca = TestCa::default();
+        let steps = [
+            (
+                "challenge",
+                "to check the http-01 challenge for mail.example.com",
+            ),
+            ("order", "for the state of the order"),
+            ("finalize", "to finalize the order"),
+            ("certificate", "for the certificate"),
+        ];
+        for (resource, what) in steps {
+            ca.ignore(Some(resource));
+            // The clock reaches the limit at once when nothing else is left to
+            // wait for.
+            let limit = std::time::Duration::from_secs(24 * 60 * 60);
+            let run = tokio::time::timeout(limit, record(&ca, &config, directory, &[]));
+            let (error, journal) = run
+                .await
+                .unwrap_or_else(|_| panic!("the request {what} waits without end"));
+            let expected =
+                format!("ACME error: the CA didn't answer the request {what} within 60s");
+            assert_eq!(error, Some(expected));
+            let cleaned = [
+                "web presents mail.example.com",
+                "web cleans up mail.example.com",
+            ];
+            assert_eq!(journal, cleaned, "{what}");
+        }
+    }
+
     #[tokio::test]
     async fn says_why_the_ca_refused_a_challenge() {
         let directory = tempfile::tempdir().unwrap();
