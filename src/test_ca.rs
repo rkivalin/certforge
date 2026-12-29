@@ -55,6 +55,8 @@ struct Inner {
     order_error: Option<Value>,
     /// The error of the orders that are finalized, if they become invalid.
     finalization: Option<Value>,
+    /// The names that certificates have in place of those of their orders.
+    renamed: HashMap<String, String>,
     /// What happens each time a certificate is issued.
     issuing: Option<Box<dyn Fn() + Send>>,
     accounts: usize,
@@ -138,6 +140,13 @@ impl TestCa {
     /// `error`, or with none if it is null.
     pub fn fail_finalization(&self, error: Value) {
         self.0.lock().unwrap().finalization = Some(error);
+    }
+
+    /// Has the CA issue the certificates that are ordered for `name` for
+    /// `other` in its place.
+    pub fn rename(&self, name: &str, other: &str) {
+        let renamed = &mut self.0.lock().unwrap().renamed;
+        renamed.insert(name.to_owned(), other.to_owned());
     }
 
     /// Calls `action` each time a certificate is issued, before it can be
@@ -320,7 +329,13 @@ impl TestCa {
                 match &inner.finalization {
                     Some(error) => order.error = Some(error.clone()),
                     None => {
-                        order.certificate = Some(issue(&order.names(), &csr.unwrap()));
+                        let mut names = order.names();
+                        for name in &mut names {
+                            if let Some(other) = inner.renamed.get(name) {
+                                name.clone_from(other);
+                            }
+                        }
+                        order.certificate = Some(issue(&names, &csr.unwrap()));
                         inner.issuing.iter().for_each(|action| action());
                     }
                 }

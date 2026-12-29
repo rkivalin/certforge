@@ -297,7 +297,13 @@ async fn prepare_renewal<'a>(
     // Check if existing certificate needs renewal
     if !force && let Ok(cert) = CertInfo::load(&cert_config.cert_path) {
         let days = cert.days_until_expiry();
-        if let Some(change) = cert.name_change(&cert_config.domains) {
+        let mut change = cert.name_change(&cert_config.domains);
+        if state.other_names.get(&cert_config.name) == Some(&cert_config.domains)
+            && let Some(change) = change.take()
+        {
+            tracing::warn!(name = %cert_config.name, missing = ?change.added, unexpected = ?change.removed, "the CA issued the certificate for other names than its domains, not renewing for them");
+        }
+        if let Some(change) = change {
             tracing::info!(name = %cert_config.name, %change, "domains changed, renewing");
         } else if !cert.expires_within_days(cert_config.renew_before_days) {
             tracing::info!(name = %cert_config.name, days_remaining = days, "certificate does not need renewal");
@@ -611,8 +617,8 @@ async fn order_certificate(
 }
 
 /// Does what follows once a new certificate is in its place: ends its key
-/// rotation, publishes its TLSA records and runs its inline hooks. Returns what
-/// failed.
+/// rotation, checks its names, publishes its TLSA records and runs its inline
+/// hooks. Returns what failed.
 async fn finish_renewal(
     run: &Run<'_>,
     cert_config: &CertificateConfig,
@@ -626,10 +632,22 @@ async fn finish_renewal(
     finish_rotation(state, state_dir, &cert_config.name);
 
     let mut failures = Vec::new();
+    let cert = CertInfo::from_pem(cert_pem);
+
+    let change = cert.as_ref().ok();
+    let change = change.and_then(|cert| cert.name_change(&cert_config.domains));
+    if let Some(change) = change {
+        failures.push(format!("the names of {}", cert_config.name));
+        tracing::error!(name = %cert_config.name, missing = ?change.added, unexpected = ?change.removed, "the CA issued the certificate for other names than its domains");
+        let domains = cert_config.domains.clone();
+        state.other_names.insert(cert_config.name.clone(), domains);
+    } else {
+        state.other_names.remove(&cert_config.name);
+    }
 
     // Publish DANE TLSA records (non-fatal: don't block hooks if DANE fails)
     if !cert_config.dane.is_empty() {
-        match CertInfo::from_pem(cert_pem) {
+        match cert {
             Ok(cert_info) => {
                 for dane_config in &cert_config.dane {
                     if let Err(e) = async {
@@ -1306,6 +1324,42 @@ pre_publish = true
         }
         let san = CertInfo::load(&directory.join("mail.pem")).unwrap().san;
         assert_eq!(san, ["imap.example.com"]);
+    }
+
+    #[tokio::test]
+    async fn orders_once_when_the_ca_gives_other_names() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let ca = TestCa::default();
+        ca.rename("mail.example.com", "www.example.com");
+        let failed = Some("1 failed: the names of mail");
+        let other = MAIL.replace(
+            "mail.example.com\"",
+            "mail.example.com\", \"a.example.com\"",
+        );
+        // It is due in every run.
+        let expiring = format!("{MAIL}renew_before_days = 100\n");
+        let steps = [
+            ("the first run", MAIL, failed, 1),
+            ("the second run", MAIL, None, 1),
+            ("the third run", MAIL, None, 1),
+            ("with other domains", &other, failed, 2),
+            ("again with other domains", &other, None, 2),
+            ("with the first domains", MAIL, failed, 3),
+            ("near its expiry", &expiring, failed, 4),
+        ];
+        for (what, table, expected, orders) in steps {
+            let error = renew(&ca, &config(directory, table), directory).await;
+            assert_eq!(error.as_deref(), expected, "{what}");
+            assert_eq!(ca.orders().len(), orders, "{what}: orders so far");
+        }
+
+        ca.rename("mail.example.com", "mail.example.com");
+        issue(&ca, &config(directory, MAIL), directory).await;
+        let state = State::load(&directory.join("state")).unwrap();
+        assert!(state.other_names.is_empty(), "the names are right");
+        assert_eq!(renew(&ca, &config(directory, MAIL), directory).await, None);
+        assert_eq!(ca.orders().len(), 5);
     }
 
     #[tokio::test]

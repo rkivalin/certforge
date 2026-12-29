@@ -66,7 +66,9 @@ it, in the same commit, and the section with its last entry.
   in `pending/`, until the certificate is issued. It also keeps a
   certificate that was issued and couldn't be put in place, with its key if
   that is new, in `issued/`, where the next run takes it from in place of an
-  order.
+  order. And `state.json` has the `domains` of a certificate that the CA
+  issued for other names, which isn't renewed for that difference again
+  until `domains` changes.
 - `solver/` has a file for each challenge: `dns01.rs` adds and removes the
   TXT record, `http01.rs` serves the token from a server of its own or
   writes it under a webroot, and `tls_alpn01.rs` answers on TLS.
@@ -90,7 +92,8 @@ it, in the same commit, and the section with its last entry.
   challenge where a test names the address of the solver, fails a
   challenge or an order with the problem that a test gives it, leaves a
   request without an answer where a test asks for that, and calls what a
-  test gives it when it issues a certificate.
+  test gives it when it issues a certificate, which it issues for other names
+  than those of the order where a test says so.
 - `examples/` holds what a package installs beside the binary: the units,
   `certforge.service` and `certforge.timer`, and the configuration,
   `config.toml`, with most settings in comments. The tests of the

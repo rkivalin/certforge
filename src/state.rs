@@ -18,6 +18,10 @@ pub struct State {
     /// Pending key rotations keyed by certificate name.
     #[serde(default)]
     pub pending_rotations: HashMap<String, PendingRotation>,
+    /// The `domains` of the certificates that the CA issued for other names, as
+    /// they were then, keyed by certificate name.
+    #[serde(default)]
+    pub other_names: HashMap<String, Vec<String>>,
 }
 
 /// State for a pending key rotation with DANE pre-publication.
