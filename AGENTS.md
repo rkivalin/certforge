@@ -52,11 +52,13 @@ it, in the same commit, and the section with its last entry.
   decides whether it is due, by its expiry and its names (`certs.rs`), and
   which key it gets (the one on disk, a new one, or a rotated one, whose
   TLSA records `pre_publish` publishes a run ahead). A dry run logs the
-  rest and stops there. Otherwise it places the order through `acme.rs`,
+  rest and stops there. Otherwise it writes a new key beside its place and
+  checks that the certificate can be written, so that what can fail on the
+  host fails before the CA is asked, places the order through `acme.rs`,
   which wraps instant-acme and keeps the account, loaded or registered for
   the first order of the run, answers the challenges with the solvers of
-  `solver/`, and then writes the certificate and the key (`files.rs`) with
-  their modes and owners (`permissions.rs`), publishes the TLSA records
+  `solver/`, and then puts the certificate and the key in place (`files.rs`)
+  with their modes and owners (`permissions.rs`), publishes the TLSA records
   (`dane.rs`) and runs the hooks (`hooks.rs`). What fails doesn't stop the
   rest, and the run ends with an error that names it all. `state.rs` keeps
   a key rotation, whose records are still to be published or wait for the
@@ -83,8 +85,9 @@ it, in the same commit, and the section with its last entry.
   memory that answers instant-acme's requests in the tests of `acme.rs` and
   `renew.rs`: it issues certificates, checks an HTTP-01 or TLS-ALPN-01
   challenge where a test names the address of the solver, fails a
-  challenge or an order with the problem that a test gives it, and leaves a
-  request without an answer where a test asks for that.
+  challenge or an order with the problem that a test gives it, leaves a
+  request without an answer where a test asks for that, and calls what a
+  test gives it when it issues a certificate.
 - `examples/` holds what a package installs beside the binary: the units,
   `certforge.service` and `certforge.timer`, and the configuration,
   `config.toml`, with most settings in comments. The tests of the

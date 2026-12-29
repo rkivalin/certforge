@@ -55,6 +55,8 @@ struct Inner {
     order_error: Option<Value>,
     /// The error of the orders that are finalized, if they become invalid.
     finalization: Option<Value>,
+    /// What happens each time a certificate is issued.
+    issuing: Option<Box<dyn Fn() + Send>>,
     accounts: usize,
     /// The URLs of the accounts that were deactivated, whose requests fail.
     deactivated: HashSet<String>,
@@ -136,6 +138,12 @@ impl TestCa {
     /// `error`, or with none if it is null.
     pub fn fail_finalization(&self, error: Value) {
         self.0.lock().unwrap().finalization = Some(error);
+    }
+
+    /// Calls `action` each time a certificate is issued, before it can be
+    /// downloaded.
+    pub fn when_issuing(&self, action: impl Fn() + Send + 'static) {
+        self.0.lock().unwrap().issuing = Some(Box::new(action));
     }
 
     /// How many requests were sent, whether or not they got an answer.
@@ -311,7 +319,10 @@ impl TestCa {
                 assert_eq!(order.status(), "ready", "the order is finalized too early");
                 match &inner.finalization {
                     Some(error) => order.error = Some(error.clone()),
-                    None => order.certificate = Some(issue(&order.names(), &csr.unwrap())),
+                    None => {
+                        order.certificate = Some(issue(&order.names(), &csr.unwrap()));
+                        inner.issuing.iter().for_each(|action| action());
+                    }
                 }
                 order.state(number)
             }

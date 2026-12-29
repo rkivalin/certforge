@@ -225,12 +225,15 @@ struct Renewal<'a> {
     /// Each domain, with the type of its challenge.
     desired_types: Vec<(&'a str, ChallengeType)>,
     cert_attributes: Attributes,
-    key_attributes: Attributes,
+    /// The new key, if there is one, except in a dry run.
+    staged_key: Option<(Staged, Existing)>,
 }
 
 /// Looks at whether a certificate is due, which it always is with `force`, and
 /// gets all that its order needs, without asking the CA. The TLSA records of a
-/// key rotation are published here, except in a dry run, which writes nothing.
+/// key rotation are published here, a new key is written beside its place, and a
+/// certificate that couldn't be written is an error, except in a dry run, which
+/// writes nothing.
 async fn prepare_renewal<'a>(
     run: &Run<'a>,
     cert_config: &'a CertificateConfig,
@@ -324,13 +327,26 @@ async fn prepare_renewal<'a>(
         })
         .collect::<Result<Vec<_>>>()?;
 
+    let staged_key = if dry_run {
+        None
+    } else {
+        check_cert_path(cert_config, &cert_attributes)?;
+        match key.save {
+            Some(existing) => {
+                let staged = stage_key(&key.key, cert_config, &key_attributes).await?;
+                Some((staged, existing))
+            }
+            None => None,
+        }
+    };
+
     Ok(Preparation::Ready(Box::new(Renewal {
         key,
         csr,
         solver_names,
         desired_types,
         cert_attributes,
-        key_attributes,
+        staged_key,
     })))
 }
 
@@ -363,12 +379,12 @@ async fn issue_certificate(
         ..
     } = run;
     let Renewal {
-        key: key_result,
         csr,
         solver_names,
         desired_types,
         cert_attributes,
-        key_attributes,
+        staged_key,
+        ..
     } = *renewal;
 
     // Create ACME order
@@ -417,20 +433,13 @@ async fn issue_certificate(
 
     let cert_pem = order_result?;
 
-    let key = match key_result.save {
-        Some(existing) => {
-            let key = stage_key(&key_result.key, cert_config, &key_attributes).await?;
-            Some((key, existing))
-        }
-        None => None,
-    };
     let cert = Staged::new(
         &cert_config.cert_path,
         cert_pem.as_bytes(),
         &cert_attributes,
     )
     .map_err(|e| cert_write_error(cert_config, e))?;
-    put_in_place(key, cert, cert_config)?;
+    put_in_place(staged_key, cert, cert_config)?;
     finish_rotation(state, state_dir, &cert_config.name);
 
     let mut failures = Vec::new();
@@ -629,6 +638,16 @@ fn finish_rotation(state: &mut State, state_dir: &Path, name: &str) {
     if let Err(e) = result {
         tracing::warn!(%name, error = %e, "failed to clean up the key rotation");
     }
+}
+
+/// Fails when a certificate can't be written where it goes, with the error that
+/// writing it would have. Leaves nothing there.
+fn check_cert_path(cert_config: &CertificateConfig, attributes: &Attributes) -> Result<()> {
+    // About the size of a chain, for a file system that is full.
+    let contents = [0; 8000];
+    Staged::new(&cert_config.cert_path, &contents, attributes)
+        .map(drop)
+        .map_err(|e| cert_write_error(cert_config, e))
 }
 
 async fn stage_key(
@@ -1676,6 +1695,39 @@ pre_publish = true
     }
 
     #[tokio::test]
+    async fn places_no_order_when_its_files_cant_be_written() {
+        let encrypted = MAIL.replace("key_path", "key_credential");
+        let cases = [
+            (MAIL.replace("DIR/mail.key", "DIR/locked/mail.key"), "key"),
+            (
+                MAIL.replace("DIR/mail.pem", "DIR/locked/mail.pem"),
+                "certificate",
+            ),
+            (encrypted, "encrypted key"),
+        ];
+        for (table, what) in cases {
+            // Root writes to every directory.
+            if table.contains("locked") && unsafe { libc::geteuid() } == 0 {
+                continue;
+            }
+            let directory = tempfile::tempdir().unwrap();
+            let directory = directory.path();
+            let locked = directory.join("locked");
+            fs::create_dir(&locked).unwrap();
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+            let ca = TestCa::default();
+            let error = renew(&ca, &config(directory, &table), directory).await;
+            let expected = "1 failed: the renewal of mail";
+            assert_eq!(error.as_deref(), Some(expected), "{what}");
+            assert_eq!(ca.requests(), 0, "the CA is asked before the {what} fails");
+            assert_eq!(fs::read_dir(&locked).unwrap().count(), 0, "{what}");
+            for file in ["mail.key", "mail.pem"] {
+                assert!(!directory.join(file).exists(), "{what}: {file}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn keeps_a_rotation_until_its_key_and_certificate_are_written() {
         let directory = tempfile::tempdir().unwrap();
         let state_dir = directory.path().join("state");
@@ -1700,7 +1752,8 @@ pre_publish = true
         let ca = TestCa::default();
 
         // A directory can't be replaced by a file.
-        fs::create_dir(cert_path).unwrap();
+        let path = cert_path.clone();
+        ca.when_issuing(move || fs::create_dir(&path).unwrap());
         let _ = run_at(
             &|| ca.builder(),
             &config,
@@ -1716,6 +1769,7 @@ pre_publish = true
         assert_eq!(fs::read_to_string(&pending).unwrap(), new.to_pem());
 
         fs::remove_dir(cert_path).unwrap();
+        ca.when_issuing(|| ());
         issue(&ca, &config, directory.path()).await;
         assert_eq!(spki_of_cert(cert_path), new.spki_der().unwrap());
         let state = State::load(&state_dir).unwrap();
