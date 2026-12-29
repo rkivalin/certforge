@@ -417,8 +417,10 @@ key and using the key.
 
 Whether the record of a new key is published next to the old one, a TTL
 ahead of the renewal that brings the key in. Default: `false`. It applies
-only with [`rotate_key`](#certificaterotate_key) and `selector = "spki"`
-([Key rotation](dane.md#key-rotation)).
+only with [`rotate_key`](#certificaterotate_key) ([Key
+rotation](dane.md#key-rotation)). `config-check` refuses it with `selector =
+"full"`, as the record of a certificate can't be published before the
+certificate is issued.
 
 ## `[[certificate.hook]]`
 

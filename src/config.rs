@@ -531,7 +531,9 @@ pub struct DaneConfig {
 
     /// Whether the record of a new key is published next to the old one, a
     /// TTL ahead of the renewal that brings the key in. It applies only with
-    /// `rotate_key` and `selector = "spki"`.
+    /// `rotate_key`. `config-check` refuses it with `selector = "full"`, as the
+    /// record of a certificate can't be published before the certificate is
+    /// issued.
     #[serde(default)]
     pub pre_publish: bool,
 }
@@ -945,6 +947,12 @@ impl Config {
                     return Err(Error::Config(format!(
                         "certificate {}: certforge can't publish a DANE record of the authority's certificate, which usage '{}' names (use 'ee' or 'pkix-ee')",
                         cert.name, dane.usage
+                    )));
+                }
+                if dane.pre_publish && dane.selector == DaneSelector::Full {
+                    return Err(Error::Config(format!(
+                        "certificate {}: a DANE record with selector 'full' can't be published ahead of a renewal (set selector = \"spki\", or remove pre_publish)",
+                        cert.name
                     )));
                 }
                 if !self.dns.contains_key(&dane.dns) {
@@ -1589,11 +1597,9 @@ cert_path = "/etc/certforge/certs/web.pem"
         assert!(err.to_string().contains("no solver configured"));
     }
 
-    #[test]
-    fn validation_rejects_the_dane_usages_of_an_authority() {
-        let check = |usage: &str| {
-            let config: Config = toml::from_str(&format!(
-                r#"
+    fn check_dane_block(settings: &str) -> std::result::Result<(), String> {
+        let config: Config = toml::from_str(&format!(
+            r#"
 [acme]
 account_key_path = "/etc/certforge/account.key"
 contact = ["mailto:admin@example.com"]
@@ -1618,24 +1624,46 @@ cert_path = "/etc/certforge/certs/mail.pem"
 [[certificate.dane]]
 dns = "main"
 names = ["_25._tcp.mail.example.com"]
-{usage}
+{settings}
 "#
-            ))
-            .unwrap();
-            config.validate().map_err(|e| e.to_string())
-        };
+        ))
+        .unwrap();
+        config.validate().map_err(|e| e.to_string())
+    }
 
+    #[test]
+    fn validation_rejects_the_dane_usages_of_an_authority() {
         for usage in ["", r#"usage = "ee""#, r#"usage = "pkix-ee""#] {
-            assert_eq!(check(usage), Ok(()), "{usage}");
+            assert_eq!(check_dane_block(usage), Ok(()), "{usage}");
         }
         for usage in ["ta", "pkix-ta"] {
             assert_eq!(
-                check(&format!(r#"usage = "{usage}""#)),
+                check_dane_block(&format!(r#"usage = "{usage}""#)),
                 Err(format!(
                     "config error: certificate mail: certforge can't publish a DANE record of the \
                      authority's certificate, which usage '{usage}' names (use 'ee' or 'pkix-ee')"
                 ))
             );
         }
+    }
+
+    #[test]
+    fn validation_rejects_pre_publish_with_the_selector_full() {
+        for settings in [
+            "pre_publish = true",
+            "selector = \"spki\"\npre_publish = true",
+            "selector = \"full\"",
+            "selector = \"full\"\npre_publish = false",
+        ] {
+            assert_eq!(check_dane_block(settings), Ok(()), "{settings}");
+        }
+        assert_eq!(
+            check_dane_block("selector = \"full\"\npre_publish = true"),
+            Err(
+                "config error: certificate mail: a DANE record with selector 'full' can't be \
+                 published ahead of a renewal (set selector = \"spki\", or remove pre_publish)"
+                    .to_string()
+            )
+        );
     }
 }

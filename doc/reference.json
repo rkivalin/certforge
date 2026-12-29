@@ -227,7 +227,7 @@
                   },
                   "pre_publish": {
                     "default": false,
-                    "description": "Whether the record of a new key is published next to the old one, a TTL ahead of the renewal that brings the key in. It applies only with `rotate_key` and `selector = \"spki\"`.",
+                    "description": "Whether the record of a new key is published next to the old one, a TTL ahead of the renewal that brings the key in. It applies only with `rotate_key`. `config-check` refuses it with `selector = \"full\"`, as the record of a certificate can't be published before the certificate is issued.",
                     "type": "boolean"
                   },
                   "selector": {

@@ -33,6 +33,17 @@ restart: the next run is the new version.
 
 Newest first.
 
+### After 1.107
+
+An upgrade from `1.107` or older:
+
+- **`pre_publish = true` with `selector = "full"` is refused** in a DANE
+  block, where it never did anything, and every command stops at it, the
+  timer's too. Remove `pre_publish` from that block, which leaves its
+  records as they are; [Key rotation](dane.md#key-rotation) says how to
+  have them published ahead of a new key. `sudo certforge config-check`
+  passes once no such block is left.
+
 ### After 1.91
 
 An upgrade from `1.91` or older:
