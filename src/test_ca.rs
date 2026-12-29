@@ -48,6 +48,9 @@ struct Inner {
     checked: HashMap<String, SocketAddr>,
     /// The error of the challenges that fail, by the name that they are for.
     failing: HashMap<String, Value>,
+    /// Whether the answer to a challenge that is set ready has the result of
+    /// its check already.
+    prompt: bool,
     /// The error of the orders that have a challenge that fails, if any.
     order_error: Option<Value>,
     /// The error of the orders that are finalized, if they become invalid.
@@ -115,6 +118,12 @@ impl TestCa {
     pub fn fail(&self, name: &str, error: Value) {
         let failing = &mut self.0.lock().unwrap().failing;
         failing.insert(name.to_owned(), error);
+    }
+
+    /// Has the CA answer a challenge that is set ready once it is checked, with
+    /// the result, and not with the challenge still in progress.
+    pub fn answer_with_the_result(&self) {
+        self.0.lock().unwrap().prompt = true;
     }
 
     /// Has each order with a challenge that fails have the problem `error` of
@@ -286,9 +295,15 @@ impl TestCa {
                 authorization
             }
             "challenge" => {
-                let which = parts.next().unwrap().parse().unwrap();
+                let which: usize = parts.next().unwrap().parse().unwrap();
                 let challenge_type = parts.next().unwrap();
-                challenge(number, which, challenge_type, "processing", &Value::Null)
+                let authorization = &inner.orders[number].authorizations[which];
+                let (status, error) = match &authorization.failed {
+                    _ if !inner.prompt => ("processing", &Value::Null),
+                    Some((_, error)) => (authorization.status, error),
+                    None => (authorization.status, &Value::Null),
+                };
+                challenge(number, which, challenge_type, status, error)
             }
             "finalize" => {
                 let csr = URL_SAFE_NO_PAD.decode(payload["csr"].as_str().unwrap());

@@ -149,6 +149,12 @@ fn reason(problem: &Problem) -> String {
     }
 }
 
+/// The error of what the CA refused, such as a challenge, with the reason.
+fn refusal(refused: &str) -> Error {
+    let message = format!("the CA refused {refused}");
+    Error::Acme(instant_acme::Error::Other(message.into()))
+}
+
 /// The error of an order that became invalid, with the reason of each
 /// challenge that failed, and then the order's own unless it repeats one of
 /// them. The order has to be fresh from the CA: it keeps the authorizations
@@ -188,12 +194,11 @@ async fn invalid_order(order: &mut Order) -> Error {
     }
     refused.extend(own.map(|reason| format!("the order: {reason}")));
 
-    let message = if refused.is_empty() {
-        "order became invalid".to_owned()
+    if refused.is_empty() {
+        Error::Acme(instant_acme::Error::Other("order became invalid".into()))
     } else {
-        format!("the CA refused {}", refused.join("; "))
-    };
-    Error::Acme(instant_acme::Error::Other(message.into()))
+        refusal(&refused.join("; "))
+    }
 }
 
 impl AcmeClient {
@@ -363,7 +368,8 @@ impl AcmeClient {
         Ok(challenges)
     }
 
-    /// Set the challenges that `collect_challenges` returned as ready.
+    /// Set the challenges that `collect_challenges` returned as ready. One that
+    /// the CA refuses in its answer is an error that names it.
     pub async fn set_challenges_ready(
         order: &mut Order,
         desired_types: &[(&str, ChallengeType)],
@@ -379,8 +385,14 @@ impl AcmeClient {
 
             if let Some(mut ch) = auth.challenge(desired) {
                 let name = type_name(&ch.r#type);
-                let what = format!("to check the {name} challenge for {}", ch.identifier());
-                answered(&what, ch.set_ready()).await?;
+                let challenge = format!("the {name} challenge for {}", ch.identifier());
+                let what = format!("to check {challenge}");
+                answered(&what, ch.set_ready()).await.map_err(|e| match e {
+                    instant_acme::Error::Api(problem) => {
+                        refusal(&format!("{challenge}: {}", reason(&problem)))
+                    }
+                    e => Error::Acme(e),
+                })?;
             }
         }
         Ok(())
@@ -507,6 +519,26 @@ mod tests {
             error.to_string(),
             "ACME error: the CA asks to validate *.example.com, \
              which isn't among the domains"
+        );
+    }
+
+    #[tokio::test]
+    async fn names_a_challenge_that_the_ca_refuses_at_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("account.key");
+        let config = config(&format!("account_key_path = {path:?}"));
+        let ca = TestCa::default();
+        ca.answer_with_the_result();
+        issue(&ca, &config).await.unwrap();
+
+        let kind = "urn:ietf:params:acme:error:connection";
+        let problem = json!({ "type": kind, "detail": "Connection refused" });
+        ca.fail("mail.example.com", problem);
+        let error = issue(&ca, &config).await;
+        assert_eq!(
+            error.expect_err("the challenge failed").to_string(),
+            "ACME error: the CA refused the http-01 challenge for mail.example.com: \
+             Connection refused (urn:ietf:params:acme:error:connection)"
         );
     }
 
