@@ -50,6 +50,10 @@ arch=${target%%-*}
 linker=$arch-linux-gnu-gcc
 export "CARGO_TARGET_$( printf '%s\n' "$target" | tr a-z- A-Z_ )_LINKER=$linker"
 export "CC_$( printf '%s\n' "$target" | tr - _ )=$linker"
+# Every checkout shares the cache, and cargo goes by the times of the sources,
+# which COPY keeps: another tree with older files would get the binary of the
+# last build. Only the dependencies come from the cache.
+cargo clean --release --locked --package certforge --target "$target"
 cargo build --release --locked --target "$target"
 # Before the tests, whose run puts a binary with the features of the
 # dev-dependencies in its place.
