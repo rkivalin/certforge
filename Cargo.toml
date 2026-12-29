@@ -87,3 +87,5 @@ zbus = { version = "6", features = ["unixexec"] }
 clap = { version = "4", features = ["env"] }
 # The JSON Schema of the configuration file, in doc/reference.json
 schemars = "1"
+# A systemd in the tests of the hooks, connected without a bus
+zbus = { version = "6", features = ["p2p"] }
