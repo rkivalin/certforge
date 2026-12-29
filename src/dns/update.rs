@@ -425,16 +425,31 @@ pub mod tests {
         signed(message, answer, key)
     }
 
-    /// Takes one update at `listener`, signed by `certforge.` with the key
-    /// `secret`, answers that it is done, and returns it.
-    pub async fn answer_update(listener: &TcpListener) -> Message {
-        let connection = time::timeout(Duration::from_secs(5), listener.accept()).await;
-        let (mut stream, _) = connection.expect("no update is sent").unwrap();
+    /// Reads one message and checks its signature, by `certforge.` with the key
+    /// `secret`.
+    async fn read_message(stream: &mut TcpStream) -> Message {
         let length = stream.read_u16().await.unwrap();
         let mut bytes = vec![0; length.into()];
         stream.read_exact(&mut bytes).await.unwrap();
-        let message = Message::from_vec(&bytes).unwrap();
-        let answer = answer(&message, message.id, b"secret");
+        signer(b"secret")
+            .verify_message_byte(&bytes, None, true)
+            .expect("the message isn't signed with the key");
+        Message::from_vec(&bytes).unwrap()
+    }
+
+    /// Takes one update at `listener`, signed by `certforge.` with the key
+    /// `secret`, answers that it is done, and returns it.
+    pub async fn answer_update(listener: &TcpListener) -> Message {
+        answer_update_with(listener, ResponseCode::NoError).await
+    }
+
+    /// The same with an answer of `code`.
+    pub async fn answer_update_with(listener: &TcpListener, code: ResponseCode) -> Message {
+        let connection = time::timeout(Duration::from_secs(5), listener.accept()).await;
+        let (mut stream, _) = connection.expect("no update is sent").unwrap();
+        let message = read_message(&mut stream).await;
+        let answer = Message::error_msg(message.id, message.op_code, code);
+        let answer = signed(&message, answer, b"secret");
         stream.write_all(&answer).await.unwrap();
         message
     }
@@ -449,13 +464,7 @@ pub mod tests {
         let address = listener.local_addr().unwrap();
         let received = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
-            let length = stream.read_u16().await.unwrap();
-            let mut bytes = vec![0; length.into()];
-            stream.read_exact(&mut bytes).await.unwrap();
-            signer(b"secret")
-                .verify_message_byte(&bytes, None, true)
-                .expect("the message isn't signed with the key");
-            let message = Message::from_vec(&bytes).unwrap();
+            let message = read_message(&mut stream).await;
 
             for part in answer(&message) {
                 stream.write_all(&part).await.unwrap();

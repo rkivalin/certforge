@@ -4,7 +4,7 @@ use std::path::Path;
 
 use instant_acme::{Account, ChallengeType};
 
-use crate::acme::{AcmeClient, Builder};
+use crate::acme::{AcmeClient, Builder, ChallengeInfo};
 use crate::certs::CertInfo;
 use crate::config::{
     AcmeConfig, CertificateConfig, Config, DaneConfig, DaneSelector, SolverConfig,
@@ -760,25 +760,32 @@ async fn order_certificate(
         .create_order(&cert_config.domains, cert_config.profile.as_deref())
         .await?;
 
-    let mut presented = Vec::new();
+    let mut by_solver: Vec<(&str, Vec<ChallengeInfo>)> = Vec::new();
+    let mut tried = 0;
     let order_result = async {
-        let challenges = AcmeClient::collect_challenges(&mut order, desired_types).await?;
-        for (domain, challenge) in challenges {
-            let solver = &run.solvers[solver_names[domain]];
-            solver.present(&challenge).await?;
-            presented.push((solver, challenge));
+        for (domain, challenge) in AcmeClient::collect_challenges(&mut order, desired_types).await?
+        {
+            let name = solver_names[domain];
+            match by_solver.iter_mut().find(|(solver, _)| *solver == name) {
+                Some((_, challenges)) => challenges.push(challenge),
+                None => by_solver.push((name, vec![challenge])),
+            }
+        }
+        for (solver, challenges) in &by_solver {
+            tried += 1;
+            run.solvers[*solver].present_all(challenges).await?;
         }
 
         // Wait for DNS propagation (use the longest delay of the solvers that presented one)
-        let delays = presented
+        let delays = by_solver
             .iter()
-            .filter_map(|(solver, _)| solver.propagation_delay());
+            .filter_map(|(solver, _)| run.solvers[*solver].propagation_delay());
         if let Some(delay) = delays.max() {
             tracing::debug!(seconds = delay.as_secs(), "waiting for DNS propagation");
             tokio::time::sleep(delay).await;
         }
 
-        if !presented.is_empty() {
+        if !by_solver.is_empty() {
             tracing::debug!(name = %cert_config.name, "setting challenges ready");
             AcmeClient::set_challenges_ready(&mut order, desired_types).await?;
         }
@@ -791,11 +798,9 @@ async fn order_certificate(
     }
     .await;
 
-    // Clean up what was presented, whatever failed after it
-    for (solver, challenge) in &presented {
-        if let Err(e) = solver.cleanup(challenge).await {
-            tracing::warn!(identifier = %challenge.identifier, error = %e, "failed to clean up challenge");
-        }
+    // Clean up what was presented, whatever failed, and what may have been when that failed
+    for (solver, challenges) in &by_solver[..tried] {
+        run.solvers[*solver].cleanup_all(challenges).await;
     }
 
     order_result
@@ -1177,16 +1182,15 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::SystemTime;
 
-    use hickory_proto::op::{Message, UpdateMessage};
-    use hickory_proto::rr::DNSClass;
+    use hickory_proto::op::{Message, ResponseCode, UpdateMessage};
+    use hickory_proto::rr::{DNSClass, RecordType};
     use serde_json::{Value, json};
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::acme::ChallengeInfo;
     use crate::config::KeyType;
-    use crate::dns::update::tests::answer_update;
+    use crate::dns::update::tests::{answer_update, answer_update_with};
     use crate::solver::tls_alpn01::tests::free_address;
     use crate::test_ca::TestCa;
 
@@ -1643,12 +1647,26 @@ pre_publish = true
             })
         };
         let names = config.solver.keys();
+        let solvers = names.map(|name| (name.clone(), recorder(name))).collect();
+        let error = order(ca, config, directory, solvers).await;
+        let lines = journal.lock().unwrap().clone();
+        (error, lines)
+    }
+
+    /// Renews the first certificate of `config` at `ca` with `solvers`, and
+    /// returns the error of the renewal, if any.
+    async fn order(
+        ca: &TestCa,
+        config: &Config,
+        directory: &Path,
+        solvers: Solvers,
+    ) -> Option<String> {
         let run = Run {
             config,
             state_dir: &directory.join("state"),
             force: true,
             dry_run: false,
-            solvers: names.map(|name| (name.clone(), recorder(name))).collect(),
+            solvers,
         };
         let acme = AcmeClient::new(&config.acme, &|| ca.builder())
             .await
@@ -1663,8 +1681,7 @@ pre_publish = true
             panic!("a kept certificate is used in a forced renewal");
         };
         let result = issue_certificate(&run, &acme, certificate, renewal, &mut state).await;
-        let lines = journal.lock().unwrap().clone();
-        (result.err().map(|error| error.to_string()), lines)
+        result.err().map(|error| error.to_string())
     }
 
     const ALL_SOLVERS: &str = "[dns.main]\nserver = \"127.0.0.1\"\nzone = \"example.com\"\n\
@@ -1696,15 +1713,15 @@ pre_publish = true
         // The CA lists the authorizations from the last domain to the first.
         let expected = [
             "tls presents mail.example.com",
-            "web presents 2001:db8::1",
             "tls presents 192.0.2.53",
-            "dns presents *.example.com",
+            "web presents 2001:db8::1",
             "web presents example.com",
+            "dns presents *.example.com",
             "tls cleans up mail.example.com",
-            "web cleans up 2001:db8::1",
             "tls cleans up 192.0.2.53",
-            "dns cleans up *.example.com",
+            "web cleans up 2001:db8::1",
             "web cleans up example.com",
+            "dns cleans up *.example.com",
         ];
         assert_eq!(journal, expected);
     }
@@ -1745,7 +1762,7 @@ pre_publish = true
     }
 
     #[tokio::test]
-    async fn cleans_up_what_it_presented_whatever_fails() {
+    async fn cleans_up_what_it_tried_whatever_fails() {
         let directory = tempfile::tempdir().unwrap();
         let directory = directory.path();
         let config = config(directory, &two_names(""));
@@ -1763,11 +1780,26 @@ pre_publish = true
             Some("solver error: web presents one.example.com"),
             "the first error, and not that of the cleanup"
         );
-        assert_eq!(journal, both[..3]);
+        assert_eq!(journal, both, "what failed is cleaned up too");
+
+        let (error, journal) = record(&ca, &config, directory, &both[..1]).await;
+        assert!(error.is_some());
+        assert_eq!(journal, [both[0], both[2], both[3]]);
 
         let (error, journal) = record(&ca, &config, directory, &both[2..]).await;
         assert_eq!(error, None, "a cleanup that fails fails no renewal");
         assert_eq!(journal, both);
+
+        let table = two_names("solvers = [\"web\", \"tls\"]\n");
+        let two_solvers = self::config(directory, &format!("{ALL_SOLVERS}{table}"));
+        let failing = ["tls presents two.example.com"];
+        let (error, journal) = record(&ca, &two_solvers, directory, &failing).await;
+        assert!(error.is_some());
+        let tried = [failing[0], "tls cleans up two.example.com"];
+        assert_eq!(
+            journal, tried,
+            "a solver that wasn't tried has nothing to do"
+        );
 
         // Nothing listens there.
         ca.check("http-01", free_address(30));
@@ -2036,6 +2068,188 @@ pre_publish = true
     /// The state that the last run in `directory` left.
     fn state(directory: &Path) -> State {
         State::load(&directory.join("state")).unwrap()
+    }
+
+    /// A solver `name` that answers DNS-01 through the DNS client `dns`, with no
+    /// delay.
+    fn dns_solver(name: &str, dns: &str) -> String {
+        format!("[solver.{name}]\ntype = \"dns-01\"\ndns = \"{dns}\"\npropagation_delay = 0\n")
+    }
+
+    /// The certificate `mail`, with each of its domains and the solver of it.
+    fn solved(pairs: &[(&str, &str)]) -> String {
+        let (domains, solvers): (Vec<_>, Vec<_>) = pairs.iter().copied().unzip();
+        let settings = format!("domains = {domains:?}\nsolvers = {solvers:?}\n");
+        MAIL.replace("domains = [\"mail.example.com\"]\n", &settings)
+    }
+
+    /// Orders the first certificate of `config` with its own solvers, while
+    /// `server` answers one update with each of `codes`. Returns the error of
+    /// the renewal, if any, and the updates, after which there is no other.
+    async fn order_with_updates<const N: usize>(
+        config: &Config,
+        directory: &Path,
+        server: &TcpListener,
+        codes: [ResponseCode; N],
+    ) -> (Option<String>, [TxtUpdate; N]) {
+        let ca = TestCa::default();
+        let solvers = build_solvers(config).unwrap();
+        let answers = async {
+            let mut updates = Vec::new();
+            for code in codes {
+                updates.push(txt_update(&answer_update_with(server, code).await));
+            }
+            updates.try_into().unwrap()
+        };
+        let (error, updates) = tokio::join!(order(&ca, config, directory, solvers), answers);
+        assert_unasked(server, "after the updates").await;
+        (error, updates)
+    }
+
+    /// What an update does to TXT records: its zone, the class of its records,
+    /// which is `IN` to add them and `NONE` to delete them, and their names and
+    /// values.
+    type TxtUpdate = (String, DNSClass, Vec<(String, String)>);
+
+    fn txt_update(message: &Message) -> TxtUpdate {
+        let updates = message.updates();
+        let class = updates[0].dns_class;
+        assert!(updates.iter().all(|record| record.dns_class == class));
+        assert!(updates.iter().all(|r| r.record_type() == RecordType::TXT));
+        let records = updates
+            .iter()
+            .map(|record| (record.name.to_string(), record.data.to_string()));
+        let zone = message.zones()[0].name().to_string();
+        (zone, class, records.collect())
+    }
+
+    /// Checks that an update adds one record at each of `names` in `zone`, and
+    /// returns the update that deletes them.
+    fn assert_adds(update: &TxtUpdate, zone: &str, names: &[&str]) -> TxtUpdate {
+        let (updated, class, records) = update;
+        assert_eq!((updated.as_str(), *class), (zone, DNSClass::IN));
+        assert!(records.iter().map(|(name, _)| name).eq(names));
+        (updated.clone(), DNSClass::NONE, records.clone())
+    }
+
+    #[tokio::test]
+    async fn sends_the_txt_records_of_a_zone_in_one_update() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let (server, dns) = dns_server(directory).await;
+        let table = solved(&[("example.com", "dns"), ("*.example.com", "dns")]);
+        let config = config(
+            directory,
+            &format!("{dns}{}{table}", dns_solver("dns", "main")),
+        );
+
+        let codes = [ResponseCode::NoError; 2];
+        let (error, [added, deleted]) =
+            order_with_updates(&config, directory, &server, codes).await;
+        assert_eq!(error, None);
+        let name = "_acme-challenge.example.com.";
+        assert_eq!(deleted, assert_adds(&added, "example.com.", &[name, name]));
+        let (_, _, records) = added;
+        assert_ne!(
+            records[0], records[1],
+            "both have the value of one challenge"
+        );
+    }
+
+    #[tokio::test]
+    async fn sends_an_update_for_each_zone_of_a_dns_client() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let (server, dns) = dns_server(directory).await;
+        let dns = format!("{dns}zones = [\"example.org\"]\n");
+        // The CA lists the authorizations from the last domain to the first.
+        let table = solved(&[
+            ("one.example.com", "dns"),
+            ("example.org", "dns"),
+            ("two.example.com", "dns"),
+        ]);
+        let config = config(
+            directory,
+            &format!("{dns}{}{table}", dns_solver("dns", "main")),
+        );
+        let com = [
+            "_acme-challenge.two.example.com.",
+            "_acme-challenge.one.example.com.",
+        ];
+        let org = ["_acme-challenge.example.org."];
+
+        let codes = [ResponseCode::NoError; 4];
+        let (error, [first, second, third, fourth]) =
+            order_with_updates(&config, directory, &server, codes).await;
+        assert_eq!(error, None);
+        assert_eq!(third, assert_adds(&first, "example.com.", &com));
+        assert_eq!(fourth, assert_adds(&second, "example.org.", &org));
+
+        // The second zone refuses the records, and the first its cleanup.
+        fs::remove_file(directory.join("mail.pem")).unwrap();
+        let (done, refused) = (ResponseCode::NoError, ResponseCode::Refused);
+        let codes = [done, refused, refused, done];
+        let (error, [first, second, third, fourth]) =
+            order_with_updates(&config, directory, &server, codes).await;
+        let error = error.expect("the order goes on without the records of a zone");
+        let expected = "DNS update failed: failed to add TXT record: update REFUSED by server";
+        assert!(error.starts_with(expected), "{error}");
+        assert!(!directory.join("mail.pem").exists());
+        assert_eq!(third, assert_adds(&first, "example.com.", &com));
+        assert_eq!(fourth, assert_adds(&second, "example.org.", &org));
+    }
+
+    #[tokio::test]
+    async fn sends_an_update_for_each_solver() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let (one, first) = dns_server(directory).await;
+        let (two, second) = dns_server(directory).await;
+        let second = second.replace("dns.main", "dns.other");
+        let table = solved(&[("example.com", "one"), ("*.example.com", "two")]);
+        let solvers = dns_solver("one", "main") + &dns_solver("two", "other");
+        let config = config(directory, &format!("{first}{second}{solvers}{table}"));
+
+        let ca = TestCa::default();
+        let solvers = build_solvers(&config).unwrap();
+        let answers = async |server: &TcpListener| {
+            let added = answer_update(server).await;
+            [txt_update(&added), txt_update(&answer_update(server).await)]
+        };
+        let (error, updates_of_one, updates_of_two) = tokio::join!(
+            order(&ca, &config, directory, solvers),
+            answers(&one),
+            answers(&two)
+        );
+        assert_eq!(error, None);
+        for (server, [added, deleted]) in [(one, &updates_of_one), (two, &updates_of_two)] {
+            let names = ["_acme-challenge.example.com."];
+            assert_eq!(*deleted, assert_adds(added, "example.com.", &names));
+            assert_unasked(&server, "after the updates").await;
+        }
+        assert_ne!(updates_of_one, updates_of_two, "both have one challenge");
+    }
+
+    #[tokio::test]
+    async fn presents_dns_01_and_http_01_for_one_certificate() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let (server, dns) = dns_server(directory).await;
+        let address = free_address(50);
+        let http = format!("[solver.http]\ntype = \"http-01\"\nlisten = \"{address}\"\n");
+        let table = solved(&[("example.com", "http"), ("*.example.com", "dns")]);
+        let solver = dns_solver("dns", "main");
+        let config = config(directory, &format!("{dns}{solver}{http}{table}"));
+
+        let ca = TestCa::default();
+        ca.check("http-01", address);
+        let answers = async { [answer_update(&server).await, answer_update(&server).await] };
+        let (error, updates) = tokio::join!(renew(&ca, &config, directory), answers);
+        assert_eq!(error, None);
+        let [added, deleted] = updates.each_ref().map(txt_update);
+        let names = ["_acme-challenge.example.com."];
+        assert_eq!(deleted, assert_adds(&added, "example.com.", &names));
+        assert_unasked(&server, "after the updates").await;
     }
 
     #[tokio::test]

@@ -74,8 +74,11 @@ it, in the same commit, and the section with its last entry.
   before the first of them, and each run tries what is left until it
   succeeds. `dane-publish` removes the records that it published from it.
 - `solver/` has a file for each challenge: `dns01.rs` adds and removes the
-  TXT record, `http01.rs` serves the token from a server of its own or
-  writes it under a webroot, and `tls_alpn01.rs` answers on TLS.
+  TXT records, those of an order in one update for each zone, `http01.rs`
+  serves the token from a server of its own or writes it under a webroot,
+  and `tls_alpn01.rs` answers on TLS. A run gives each solver its challenges
+  of an order together, and has it clean up all that it was given, also when
+  it failed to present them.
 - `dns/update.rs` sends dynamic updates and queries over TCP,
   `dns/tsig.rs` signs them all, queries included, with the TSIG key of a
   DNS client, and `dns/tlsa.rs` computes and formats a TLSA record.
@@ -153,8 +156,8 @@ cargo run -- -c examples/config.toml config-check
   of a run (`files.rs`, `renew.rs`), loading or making an account
   and the limit on the time that the CA has for an answer (`acme.rs`, on a
   clock that the test sets forward), runs of `renew` and `issue` at a CA in
-  memory, which checks the challenges of a solver that listens on loopback
-  (`renew.rs`), dry
+  memory, which checks the challenges of a solver that listens on loopback,
+  and the updates that a DNS-01 solver sends for them (`renew.rs`), dry
   runs, which change nothing (`renew.rs`, `main.rs`, `tests/dry_run.rs`),
   the form of the log (`logging.rs`, and `tests/logging.rs` with files in
   place of the journal's stream), the TLS-ALPN-01 solver

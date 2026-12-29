@@ -15,8 +15,28 @@ pub trait Solver: Send + Sync {
     /// them again at the next challenge.
     async fn present(&self, challenge: &ChallengeInfo) -> Result<()>;
 
-    /// Clean up a challenge after validation (success or failure).
+    /// Clean up a challenge after validation (success or failure). One that
+    /// isn't presented, or only in part, is no error.
     async fn cleanup(&self, challenge: &ChallengeInfo) -> Result<()>;
+
+    /// Present the challenges of an order that are this solver's. After an
+    /// error, any of them may be presented or not: clean up all of them.
+    async fn present_all(&self, challenges: &[ChallengeInfo]) -> Result<()> {
+        for challenge in challenges {
+            self.present(challenge).await?;
+        }
+        Ok(())
+    }
+
+    /// Clean up the challenges that `present_all` was given, whether or not it
+    /// succeeded. What fails is logged, and the rest goes on.
+    async fn cleanup_all(&self, challenges: &[ChallengeInfo]) {
+        for challenge in challenges {
+            if let Err(e) = self.cleanup(challenge).await {
+                tracing::warn!(identifier = %challenge.identifier, error = %e, "failed to clean up challenge");
+            }
+        }
+    }
 
     /// Propagation delay to wait after presenting challenges.
     /// Returns None for solvers that don't need a delay (HTTP-01, TLS-ALPN-01).
@@ -30,7 +50,7 @@ mod tests {
     use std::net::{SocketAddr, TcpListener, TcpStream};
 
     use super::*;
-    use http01::Http01StandaloneSolver;
+    use http01::{Http01StandaloneSolver, Http01WebrootSolver};
     use tls_alpn01::TlsAlpn01Solver;
     use tls_alpn01::tests::{challenge, free, free_address};
 
@@ -86,5 +106,19 @@ mod tests {
             result.unwrap_or_else(|e| panic!("{kind} fails with one address of two: {e}"));
             TcpStream::connect(listen[1]).unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn cleans_up_a_challenge_that_was_never_presented() {
+        let challenge = challenge("test.example.com");
+        for (kind, new, listen) in servers(40) {
+            let result = new(listen.to_vec()).cleanup(&challenge).await;
+            result.unwrap_or_else(|e| panic!("{kind} fails: {e}"));
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let solver = Http01WebrootSolver::new(directory.path().to_owned());
+        let result = solver.cleanup(&challenge).await;
+        result.unwrap_or_else(|e| panic!("the webroot fails: {e}"));
     }
 }
