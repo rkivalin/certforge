@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use tokio::time;
 use zbus::connection::Builder;
+use zbus::proxy::CacheProperties;
 
 use crate::config::HookConfig;
 use crate::error::{Error, Result};
@@ -96,7 +97,8 @@ async fn connect(hook: &str, builder: Builder<'_>, limit: Duration) -> Result<zb
 }
 
 /// Reloads or restarts a unit through the systemd that `connection` reaches,
-/// if the unit is active. `limit` is that of each answer.
+/// if the unit is active. A unit that systemd doesn't have is an error.
+/// `limit` is that of each answer.
 async fn act_on_unit(
     hook: &str,
     connection: &zbus::Connection,
@@ -115,19 +117,21 @@ async fn act_on_unit(
             message: format!("failed to create proxy: {e}"),
         })?;
 
-    // Check if the unit is active before acting — don't start a stopped service
+    // Check if the unit is active before acting — don't start a stopped service.
+    // LoadUnit also finds one that systemd doesn't have in memory.
     let unit_path: zbus::OwnedObjectPath =
-        within(hook, limit, "GetUnit", proxy.call("GetUnit", &(unit,)))
+        within(hook, limit, "LoadUnit", proxy.call("LoadUnit", &(unit,)))
             .await?
             .map_err(|e| Error::Hook {
                 hook: hook.into(),
-                message: format!("GetUnit failed: {e}"),
+                message: format!("LoadUnit failed: {e}"),
             })?;
 
     let unit_proxy: zbus::Proxy<'_> = zbus::proxy::Builder::new(connection)
         .interface("org.freedesktop.systemd1.Unit")
         .path(unit_path)
         .destination("org.freedesktop.systemd1")
+        .cache_properties(CacheProperties::No)
         .build()
         .await
         .map_err(|e| Error::Hook {
@@ -135,14 +139,17 @@ async fn act_on_unit(
             message: format!("failed to create unit proxy: {e}"),
         })?;
 
-    let active_state = unit_proxy.get_property("ActiveState");
-    let active_state: String = within(hook, limit, "reading ActiveState", active_state)
-        .await?
-        .map_err(|e| Error::Hook {
+    let load_state = read_state(hook, &unit_proxy, "LoadState", limit).await?;
+    if load_state == "not-found" {
+        return Err(Error::Hook {
             hook: hook.into(),
-            message: format!("failed to get ActiveState: {e}"),
-        })?;
+            message: format!(
+                "systemd has no unit {unit}: check its name, and that it is installed"
+            ),
+        });
+    }
 
+    let active_state = read_state(hook, &unit_proxy, "ActiveState", limit).await?;
     if active_state != "active" {
         tracing::info!(%unit, %active_state, "skipping {action}: unit is not active");
         return Ok(());
@@ -164,6 +171,22 @@ async fn act_on_unit(
 
     tracing::info!(%unit, %action, "systemd unit action completed");
     Ok(())
+}
+
+/// Reads a property of a unit that is a word, such as `ActiveState`.
+async fn read_state(
+    hook: &str,
+    unit: &zbus::Proxy<'_>,
+    property: &str,
+    limit: Duration,
+) -> Result<String> {
+    let value = unit.get_property(property);
+    within(hook, limit, &format!("reading {property}"), value)
+        .await?
+        .map_err(|e| Error::Hook {
+            hook: hook.into(),
+            message: format!("failed to get {property}: {e}"),
+        })
 }
 
 async fn run_command(command: &[String]) -> Result<()> {
@@ -196,6 +219,7 @@ async fn run_command(command: &[String]) -> Result<()> {
 mod tests {
     use std::future::pending;
     use std::os::unix::net::UnixStream;
+    use std::sync::{Arc, Mutex};
 
     use tokio::net::UnixListener;
     use zbus::OwnedObjectPath;
@@ -227,33 +251,52 @@ mod tests {
         );
     }
 
-    /// A systemd that never answers `silent`, a method or a property, and
-    /// answers the rest.
+    /// A systemd that has one unit, never answers `silent`, a method or a
+    /// property, and answers the rest.
+    #[derive(Clone)]
     struct Systemd {
         silent: &'static str,
+        load_state: &'static str,
+        active_state: &'static str,
+        /// The jobs that it was asked for.
+        jobs: Arc<Mutex<Vec<String>>>,
     }
 
     impl Systemd {
+        fn new(load_state: &'static str, active_state: &'static str) -> Self {
+            Self {
+                silent: "",
+                load_state,
+                active_state,
+                jobs: Arc::default(),
+            }
+        }
+
         async fn answer(&self, asked: &str) -> OwnedObjectPath {
             if asked == self.silent {
                 pending::<()>().await;
             }
             OwnedObjectPath::try_from("/unit").unwrap()
         }
+
+        async fn queue(&self, method: &str, unit: &str) -> OwnedObjectPath {
+            self.jobs.lock().unwrap().push(format!("{method} {unit}"));
+            self.answer(method).await
+        }
     }
 
     #[zbus::interface(name = "org.freedesktop.systemd1.Manager")]
     impl Systemd {
-        async fn get_unit(&self, _unit: &str) -> OwnedObjectPath {
-            self.answer("GetUnit").await
+        async fn load_unit(&self, _unit: &str) -> OwnedObjectPath {
+            self.answer("LoadUnit").await
         }
 
-        async fn reload_unit(&self, _unit: &str, _mode: &str) -> OwnedObjectPath {
-            self.answer("ReloadUnit").await
+        async fn reload_unit(&self, unit: &str, _mode: &str) -> OwnedObjectPath {
+            self.queue("ReloadUnit", unit).await
         }
 
-        async fn restart_unit(&self, _unit: &str, _mode: &str) -> OwnedObjectPath {
-            self.answer("RestartUnit").await
+        async fn restart_unit(&self, unit: &str, _mode: &str) -> OwnedObjectPath {
+            self.queue("RestartUnit", unit).await
         }
     }
 
@@ -262,21 +305,26 @@ mod tests {
     #[zbus::interface(name = "org.freedesktop.systemd1.Unit")]
     impl Unit {
         #[zbus(property)]
+        async fn load_state(&self) -> String {
+            self.0.answer("LoadState").await;
+            self.0.load_state.to_owned()
+        }
+
+        #[zbus(property)]
         async fn active_state(&self) -> String {
             self.0.answer("ActiveState").await;
-            "active".to_owned()
+            self.0.active_state.to_owned()
         }
     }
 
-    /// Runs `action` on `mail.service` at a [`Systemd`] that never answers
-    /// `silent`, and returns the error.
-    async fn act_with(silent: &'static str, action: &str) -> Option<String> {
+    /// Runs `action` on `mail.service` at `systemd`, and returns the error.
+    async fn act_at(systemd: &Systemd, action: &str) -> Option<String> {
         let (ours, theirs) = UnixStream::pair().unwrap();
         let server = Builder::unix_stream(theirs)
             .server(zbus::Guid::generate())
             .p2p()
-            .serve_at("/org/freedesktop/systemd1", Systemd { silent })
-            .serve_at("/unit", Unit(Systemd { silent }))
+            .serve_at("/org/freedesktop/systemd1", systemd.clone())
+            .serve_at("/unit", Unit(systemd.clone()))
             .build();
         let client = Builder::unix_stream(ours).p2p().build();
         let (_server, client) = tokio::try_join!(server, client).unwrap();
@@ -284,29 +332,61 @@ mod tests {
         let hook = format!("systemd-{action}(mail.service)");
         let action = act_on_unit(&hook, &client, "mail.service", action, LIMIT);
         let result = time::timeout(PATIENCE, action).await;
+        let silent = systemd.silent;
         let result = result.unwrap_or_else(|_| panic!("the hook still waits for {silent}"));
         result.err().map(|error| error.to_string())
     }
 
     #[tokio::test]
-    async fn gives_up_on_a_systemd_that_never_answers() {
-        assert_eq!(act_with("", "reload").await, None);
-        assert_eq!(act_with("", "restart").await, None);
+    async fn acts_on_an_active_unit_alone() {
+        for (action, method) in [("reload", "ReloadUnit"), ("restart", "RestartUnit")] {
+            let missing = format!(
+                "hook systemd-{action}(mail.service) failed: systemd has no unit \
+                 mail.service: check its name, and that it is installed"
+            );
+            let job = format!("{method} mail.service");
+            let cases = [
+                ("loaded", "active", None, Some(job)),
+                ("loaded", "inactive", None, None),
+                ("loaded", "failed", None, None),
+                ("masked", "inactive", None, None),
+                ("not-found", "inactive", Some(missing), None),
+            ];
+            for (load_state, active_state, error, job) in cases {
+                let what = format!("{action} of a unit that is {load_state} and {active_state}");
+                let systemd = Systemd::new(load_state, active_state);
+                assert_eq!(act_at(&systemd, action).await, error, "{what}");
+                let jobs = systemd.jobs.lock().unwrap().clone();
+                assert_eq!(jobs, Vec::from_iter(job), "{what}: the jobs");
+            }
+        }
+    }
 
+    #[tokio::test]
+    async fn gives_up_on_a_systemd_that_never_answers() {
+        let act = async |silent, action| {
+            let systemd = Systemd {
+                silent,
+                ..Systemd::new("loaded", "active")
+            };
+            act_at(&systemd, action).await
+        };
         let errors = tokio::join!(
-            act_with("GetUnit", "reload"),
-            act_with("ActiveState", "reload"),
-            act_with("ReloadUnit", "reload"),
-            act_with("RestartUnit", "restart"),
+            act("LoadUnit", "reload"),
+            act("LoadState", "reload"),
+            act("ActiveState", "reload"),
+            act("ReloadUnit", "reload"),
+            act("RestartUnit", "restart"),
         );
         let expected = |action: &str, step: &str| {
             Some(format!(
                 "hook systemd-{action}(mail.service) failed: {step} got no answer within 2s"
             ))
         };
-        assert_eq!(errors.0, expected("reload", "GetUnit"));
-        assert_eq!(errors.1, expected("reload", "reading ActiveState"));
-        assert_eq!(errors.2, expected("reload", "ReloadUnit"));
-        assert_eq!(errors.3, expected("restart", "RestartUnit"));
+        assert_eq!(errors.0, expected("reload", "LoadUnit"));
+        assert_eq!(errors.1, expected("reload", "reading LoadState"));
+        assert_eq!(errors.2, expected("reload", "reading ActiveState"));
+        assert_eq!(errors.3, expected("reload", "ReloadUnit"));
+        assert_eq!(errors.4, expected("restart", "RestartUnit"));
     }
 }

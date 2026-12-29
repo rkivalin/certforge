@@ -106,7 +106,6 @@ For a file that is broken for good, there are two ways out:
 
 | The error says | What it means and what to do |
 | -------------- | ---------------------------- |
-| `hook systemd-reload(…) failed: GetUnit failed: …` | systemd doesn't have the unit loaded: a misspelled name, or a service that isn't installed. |
 | `hook command(…) failed: failed to execute: …` | The program can't be run: give its full path. |
 
 The next run tries the hook again. To have it sooner, reload the service by
