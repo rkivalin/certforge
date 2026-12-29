@@ -107,6 +107,11 @@ What else to do:
   contents after a renewal: mount its directory instead. Hard links and
   access control lists need a change too ([How the files are
   written](production.md#how-the-files-are-written)).
+- **The text of an entry in the journal has no time and no level.** A filter
+  or a log pipeline that reads the level from the text no longer finds it:
+  use the priority of the entry, `PRIORITY`, which is 3 for an error, 4 for
+  a warning and 6 for information. `journalctl -u certforge -p warning` then
+  lists the problems of the runs since the upgrade.
 - **The state file and encrypted credentials have the mode `0600`.** Whatever
   reads them as another user than root needs another way.
 - **Scripts and other units that run certforge:**
