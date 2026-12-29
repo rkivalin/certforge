@@ -3,9 +3,10 @@ use std::io;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::time::{Duration, SystemTime};
 
-use hickory_proto::op::update_message::{append, delete_by_rdata};
+use hickory_proto::op::update_message::append;
 use hickory_proto::op::{
-    DnsRequest, DnsRequestOptions, DnsResponse, Message, OpCode, Query, ResponseCode, UpdateMessage,
+    DEFAULT_MAX_PAYLOAD_LEN, DnsRequest, DnsRequestOptions, DnsResponse, Edns, Message, OpCode,
+    Query, ResponseCode, UpdateMessage,
 };
 use hickory_proto::rr::rdata::tlsa::{CertUsage, Matching, Selector};
 use hickory_proto::rr::rdata::tsig::TsigError;
@@ -184,36 +185,49 @@ impl DnsUpdater {
         }
     }
 
-    /// Add a TXT record (for ACME DNS-01 challenge).
-    ///
-    /// Uses `append` (not `create`) so it succeeds even if a stale record
-    /// from a previous failed run is still present.
-    pub async fn add_txt_record(
+    /// Add TXT records, each a name and its value, in one update of the zone
+    /// (for ACME DNS-01 challenges). It changes nothing else at the names, so
+    /// it succeeds even if stale records from a previous failed run are still
+    /// present.
+    pub async fn add_txt_records(
         &mut self,
         zone: &Name,
-        name: &Name,
-        value: &str,
+        records: &[(Name, &str)],
         ttl: u32,
     ) -> Result<()> {
-        let record = Record::from_rdata(name.clone(), ttl, txt_to_rdata(value)?);
-
-        let message = append(record.into(), zone.clone(), false, true);
+        let mut message = txt_update(zone);
+        for (name, value) in records {
+            message.add_update(Record::from_rdata(name.clone(), ttl, txt_to_rdata(value)?));
+        }
         let response = self.send("failed to add TXT record", message).await?;
         check_update_response("failed to add TXT record", &response)?;
 
-        tracing::debug!(%name, %value, "added TXT record");
+        for (name, value) in records {
+            tracing::debug!(%name, %value, "added TXT record");
+        }
         Ok(())
     }
 
-    /// Delete a specific TXT record (cleanup after ACME challenge).
-    pub async fn delete_txt_record(&mut self, zone: &Name, name: &Name, value: &str) -> Result<()> {
-        let record = Record::from_rdata(name.clone(), 0, txt_to_rdata(value)?);
-
-        let message = delete_by_rdata(record.into(), zone.clone(), true);
+    /// Delete TXT records, each a name and its value, in one update of the zone
+    /// (cleanup after ACME challenges). A record that the zone doesn't have is
+    /// no error.
+    pub async fn delete_txt_records(
+        &mut self,
+        zone: &Name,
+        records: &[(Name, &str)],
+    ) -> Result<()> {
+        let mut message = txt_update(zone);
+        for (name, value) in records {
+            let mut record = Record::from_rdata(name.clone(), 0, txt_to_rdata(value)?);
+            record.dns_class = DNSClass::NONE;
+            message.add_update(record);
+        }
         let response = self.send("failed to delete TXT record", message).await?;
         check_update_response("failed to delete TXT record", &response)?;
 
-        tracing::debug!(%name, "deleted TXT record");
+        for (name, _) in records {
+            tracing::debug!(%name, "deleted TXT record");
+        }
         Ok(())
     }
 
@@ -245,16 +259,7 @@ impl DnsUpdater {
         records: &[TlsaRecord],
         ttl: u32,
     ) -> Result<()> {
-        let mut message = Message::query();
-        message.metadata.op_code = OpCode::Update;
-        message.metadata.recursion_desired = false;
-
-        let mut zone_query = Query::new();
-        zone_query
-            .set_name(zone.clone())
-            .set_query_class(DNSClass::IN)
-            .set_query_type(RecordType::SOA);
-        message.add_zone(zone_query);
+        let mut message = empty_update(zone);
 
         // Delete all existing TLSA records at this name
         let mut delete = Record::update0(name.clone(), 0, RecordType::TLSA);
@@ -306,6 +311,32 @@ impl DnsUpdater {
     }
 }
 
+/// An update of a zone that changes nothing yet.
+fn empty_update(zone: &Name) -> Message {
+    let mut message = Message::query();
+    message.metadata.op_code = OpCode::Update;
+    message.metadata.recursion_desired = false;
+
+    let mut zone_query = Query::new();
+    zone_query
+        .set_name(zone.clone())
+        .set_query_class(DNSClass::IN)
+        .set_query_type(RecordType::SOA);
+    message.add_zone(zone_query);
+    message
+}
+
+/// The same with the EDNS record that hickory gives its updates.
+fn txt_update(zone: &Name) -> Message {
+    let mut message = empty_update(zone);
+    message
+        .edns
+        .get_or_insert_with(Edns::new)
+        .set_max_payload(DEFAULT_MAX_PAYLOAD_LEN)
+        .set_version(0);
+    message
+}
+
 /// Convert the value of a TXT record to hickory RData.
 fn txt_to_rdata(value: &str) -> Result<RData> {
     TXT::try_from(value.to_string())
@@ -344,7 +375,7 @@ fn tlsa_to_rdata(tlsa: &TlsaRecord) -> RData {
 
 #[cfg(test)]
 pub mod tests {
-    use hickory_proto::op::{Edns, MessageType, Metadata};
+    use hickory_proto::op::{MessageType, Metadata};
     use hickory_proto::rr::TSigResponseContext;
     use hickory_proto::rr::rdata::tsig::TsigAlgorithm;
     use tokio::net::TcpListener;
@@ -506,25 +537,31 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn adds_and_deletes_one_txt_record() {
-        let challenge = name("_acme-challenge.mail.example.com.");
-        let value = txt_to_rdata("value").unwrap();
+    async fn adds_and_deletes_txt_records_in_one_update() {
+        let zone = name("example.com.");
+        let records = [
+            (name("_acme-challenge.example.com."), "one"),
+            (name("_acme-challenge.example.com."), "two"),
+            (name("_acme-challenge.mail.example.com."), "three"),
+        ];
+        let names = records.each_ref().map(|(name, _)| name);
+        let changes = |class, ttl| {
+            records
+                .each_ref()
+                .map(|(_, value)| (class, ttl, txt_to_rdata(value).unwrap()))
+        };
 
         let (mut client, received) = updater().await;
-        client
-            .add_txt_record(&name("example.com."), &challenge, "value", 60)
-            .await
-            .unwrap();
-        let expected = (DNSClass::IN, 60, value.clone());
-        assert_eq!(updates(&received.await.unwrap()), [expected]);
+        client.add_txt_records(&zone, &records, 60).await.unwrap();
+        let message = received.await.unwrap();
+        assert_eq!(updates(&message), changes(DNSClass::IN, 60));
+        assert!(message.updates().iter().map(|r| &r.name).eq(names));
 
         let (mut client, received) = updater().await;
-        client
-            .delete_txt_record(&name("example.com."), &challenge, "value")
-            .await
-            .unwrap();
-        let expected = (DNSClass::NONE, 0, value);
-        assert_eq!(updates(&received.await.unwrap()), [expected]);
+        client.delete_txt_records(&zone, &records).await.unwrap();
+        let message = received.await.unwrap();
+        assert_eq!(updates(&message), changes(DNSClass::NONE, 0));
+        assert!(message.updates().iter().map(|r| &r.name).eq(names));
     }
 
     #[tokio::test]
@@ -554,7 +591,7 @@ pub mod tests {
 
         let (mut client, received) = updater().await;
         client
-            .add_txt_record(&zone, &name(NAME), "value", 60)
+            .add_txt_records(&zone, &[(name(NAME), "value")], 60)
             .await
             .unwrap();
         check(
@@ -567,7 +604,7 @@ pub mod tests {
 
         let (mut client, received) = updater().await;
         client
-            .delete_txt_record(&zone, &name(NAME), "value")
+            .delete_txt_records(&zone, &[(name(NAME), "value")])
             .await
             .unwrap();
         check(
@@ -729,7 +766,7 @@ pub mod tests {
 
             let (mut updater, _) = updater_with(refuse).await;
             let result = updater
-                .add_txt_record(&name("example.com."), &name(NAME), "value", 60)
+                .add_txt_records(&name("example.com."), &[(name(NAME), "value")], 60)
                 .await;
             assert_eq!(
                 result.unwrap_err().to_string(),

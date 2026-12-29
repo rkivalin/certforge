@@ -67,7 +67,7 @@ impl super::Solver for Dns01Solver {
             .map_err(|e| Error::DnsUpdate(format!("invalid zone: {e}")))?;
 
         updater
-            .add_txt_record(&zone, &name, &challenge.dns_value, 60)
+            .add_txt_records(&zone, &[(name, &challenge.dns_value)], 60)
             .await
     }
 
@@ -93,7 +93,7 @@ impl super::Solver for Dns01Solver {
             .map_err(|e| Error::DnsUpdate(format!("invalid zone: {e}")))?;
 
         updater
-            .delete_txt_record(&zone, &name, &challenge.dns_value)
+            .delete_txt_records(&zone, &[(name, &challenge.dns_value)])
             .await
     }
 
