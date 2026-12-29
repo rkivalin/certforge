@@ -1,3 +1,4 @@
+use std::fmt::Debug;
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::time::{Duration, SystemTime};
@@ -7,6 +8,7 @@ use hickory_proto::op::{
     DnsRequest, DnsRequestOptions, DnsResponse, Message, OpCode, Query, ResponseCode, UpdateMessage,
 };
 use hickory_proto::rr::rdata::tlsa::{CertUsage, Matching, Selector};
+use hickory_proto::rr::rdata::tsig::TsigError;
 use hickory_proto::rr::rdata::{TLSA, TXT};
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType, TSigner};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -26,6 +28,24 @@ fn dns_err(operation: &str, e: io::Error) -> Error {
         _ => format!("io error: {e}"),
     };
     Error::DnsUpdate(format!("{operation}: {detail}"))
+}
+
+/// The name of a response code or a TSIG error in the standards, such as
+/// `NOTAUTH`.
+fn mnemonic(code: impl Debug) -> String {
+    format!("{code:?}").to_uppercase()
+}
+
+/// What to say of an answer that refuses the signature of the message.
+fn signature_refusal(code: ResponseCode, error: TsigError) -> String {
+    let reason = match error {
+        TsigError::BadKey => ": the server has no key with this tsig_key_name and tsig_algorithm",
+        TsigError::BadSig => ": the secret of the TSIG key differs from the server's",
+        TsigError::BadTime => ": the clock of this host differs from the server's",
+        _ => "",
+    };
+    let (code, error) = (mnemonic(code), mnemonic(error));
+    format!("server responded with {code} and the TSIG error {error}{reason}")
 }
 
 /// Check the DNS response code from an update operation.
@@ -107,7 +127,8 @@ impl DnsUpdater {
     }
 
     /// Sign a message, send it and return the answer, whose signature is
-    /// checked.
+    /// checked. An answer that refuses the signature of the message is an
+    /// error.
     async fn send(&mut self, operation: &str, message: Message) -> Result<DnsResponse> {
         let exchange = async { time::timeout(self.timeout, self.exchange(message)).await? };
         exchange.await.map_err(|e| dns_err(operation, e))
@@ -133,6 +154,12 @@ impl DnsUpdater {
             if let Ok(response) = DnsResponse::from_buffer(bytes)
                 && response.id == message.id
             {
+                // An answer with such an error can have no signature itself.
+                let refused = response.signature().and_then(|tsig| tsig.data.error);
+                if let Some(error) = refused {
+                    let refusal = signature_refusal(response.response_code, error);
+                    return Err(io::Error::other(refusal));
+                }
                 return verifier
                     .verify(response.as_buffer())
                     .map_err(io::Error::other);
@@ -257,7 +284,7 @@ impl DnsUpdater {
         let response = self.send("TLSA query failed", message).await?;
         let code = response.response_code;
         if !matches!(code, ResponseCode::NoError | ResponseCode::NXDomain) {
-            let mnemonic = format!("{code:?}").to_uppercase();
+            let mnemonic = mnemonic(code);
             return Err(Error::DnsUpdate(format!(
                 "TLSA query failed: server responded with {mnemonic} ({code})"
             )));
@@ -339,10 +366,22 @@ mod tests {
 
     /// The bytes of `answer`, signed with `key` as the answer to a signed
     /// message, after their length.
-    fn signed(message: &Message, mut answer: Message, key: &[u8]) -> Vec<u8> {
+    fn signed(message: &Message, answer: Message, key: &[u8]) -> Vec<u8> {
+        signed_with(message, answer, |id, time, mac| {
+            TSigResponseContext::new(id, time, signer(key), mac, None)
+        })
+    }
+
+    /// The bytes of `answer`, with the TSIG record that `context` makes from
+    /// the ID of the answer, and the time and the MAC of the message, after
+    /// their length.
+    fn signed_with(
+        message: &Message,
+        mut answer: Message,
+        context: impl FnOnce(u16, u64, Vec<u8>) -> TSigResponseContext,
+    ) -> Vec<u8> {
         let tsig = &message.signature().expect("the message isn't signed").data;
-        let context =
-            TSigResponseContext::new(answer.id, tsig.time, signer(key), tsig.mac.to_vec(), None);
+        let context = context(answer.id, tsig.time, tsig.mac.to_vec());
         let signature = context.sign(&answer.to_vec().unwrap()).unwrap();
         answer.set_signature(signature);
         let answer = answer.to_vec().unwrap();
@@ -622,6 +661,67 @@ mod tests {
             error.to_string(),
             format!("DNS update failed: failed to replace TLSA records: {refused}")
         );
+    }
+
+    #[tokio::test]
+    async fn says_why_the_server_refuses_the_signature() {
+        // The answers of BIND: the first two have an empty MAC.
+        let unknown_key =
+            |id, time, _| TSigResponseContext::unknown_key(id, time, name("certforge."));
+        let bad_signature =
+            |id, time, _| TSigResponseContext::bad_signature(id, time, signer(b"other"));
+        let bad_time = |id, time, mac| {
+            let error = Some(TsigError::BadTime);
+            TSigResponseContext::new(id, time, signer(b"secret"), mac, error)
+        };
+        let accepted =
+            |id, time, mac| TSigResponseContext::new(id, time, signer(b"secret"), mac, None);
+        type Context = fn(u16, u64, Vec<u8>) -> TSigResponseContext;
+        let cases: [(Context, &str, Option<&str>); 4] = [
+            (
+                unknown_key,
+                "server responded with NOTAUTH and the TSIG error BADKEY: \
+                 the server has no key with this tsig_key_name and tsig_algorithm",
+                None,
+            ),
+            (
+                bad_signature,
+                "server responded with NOTAUTH and the TSIG error BADSIG: \
+                 the secret of the TSIG key differs from the server's",
+                None,
+            ),
+            (
+                bad_time,
+                "server responded with NOTAUTH and the TSIG error BADTIME: \
+                 the clock of this host differs from the server's",
+                None,
+            ),
+            (
+                accepted,
+                "server responded with NOTAUTH (Not authorized)",
+                Some("server is not authoritative for this zone (NOTAUTH)"),
+            ),
+        ];
+        for (context, query, update) in cases {
+            let update = update.unwrap_or(query);
+            let refuse = move |message: &Message| {
+                let answer = Message::error_msg(message.id, message.op_code, ResponseCode::NotAuth);
+                vec![signed_with(message, answer, context)]
+            };
+            assert_eq!(
+                error(refuse).await,
+                format!("DNS update failed: TLSA query failed: {query}")
+            );
+
+            let (mut updater, _) = updater_with(refuse).await;
+            let result = updater
+                .add_txt_record(&name("example.com."), &name(NAME), "value", 60)
+                .await;
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                format!("DNS update failed: failed to add TXT record: {update}")
+            );
+        }
     }
 
     #[tokio::test]
