@@ -82,8 +82,9 @@ it, in the same commit, and the section with its last entry.
   [The reference](#the-reference) says, and so is `test_ca.rs`, a CA in
   memory that answers instant-acme's requests in the tests of `acme.rs` and
   `renew.rs`: it issues certificates, checks an HTTP-01 or TLS-ALPN-01
-  challenge where a test names the address of the solver, and fails a
-  challenge or an order with the problem that a test gives it.
+  challenge where a test names the address of the solver, fails a
+  challenge or an order with the problem that a test gives it, and leaves a
+  request without an answer where a test asks for that.
 - `examples/` holds what a package installs beside the binary: the units,
   `certforge.service` and `certforge.timer`, and the configuration,
   `config.toml`, with most settings in comments. The tests of the
@@ -135,8 +136,10 @@ cargo run -- -c examples/config.toml config-check
   with configurations written in the tests), TLSA records (`dns/tlsa.rs`),
   keys (`keys.rs`), reading a certificate (`certs.rs`), writing the files
   of a run (`files.rs`, `renew.rs`), loading or making an account
-  (`acme.rs`), runs of `renew` and `issue` at a CA in memory, which checks
-  the challenges of a solver that listens on loopback (`renew.rs`), dry
+  and the limit on the time that the CA has for an answer (`acme.rs`, on a
+  clock that the test sets forward), runs of `renew` and `issue` at a CA in
+  memory, which checks the challenges of a solver that listens on loopback
+  (`renew.rs`), dry
   runs, which change nothing (`renew.rs`, `main.rs`, `tests/dry_run.rs`),
   the form of the log (`logging.rs`, and `tests/logging.rs` with files in
   place of the journal's stream), the TLS-ALPN-01 solver

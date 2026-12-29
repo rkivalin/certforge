@@ -2,7 +2,7 @@
 //! answers the requests of ACME itself and sends nothing.
 
 use std::collections::{HashMap, HashSet};
-use std::future::Future;
+use std::future::{Future, pending};
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -38,6 +38,8 @@ struct Inner {
     requests: usize,
     /// How many more requests get no answer.
     unreachable: usize,
+    /// The resource whose requests are never answered.
+    ignored: Option<&'static str>,
     refused: HashSet<String>,
     /// The status that the authorizations of a name start with, if they aren't
     /// pending.
@@ -80,6 +82,12 @@ impl TestCa {
     /// Has the next `requests` fail, as with a network that is down.
     pub fn go_down_for(&self, requests: usize) {
         self.0.lock().unwrap().unreachable = requests;
+    }
+
+    /// Has the CA take the requests for `resource`, the first part of the path
+    /// such as `new-order`, and never answer them. None ends that.
+    pub fn ignore(&self, resource: Option<&'static str>) {
+        self.0.lock().unwrap().ignored = resource;
     }
 
     /// Has the CA refuse the orders with this name.
@@ -434,15 +442,19 @@ impl HttpClient for TestCa {
     ) -> Pin<Box<dyn Future<Output = Result<BytesResponse, instant_acme::Error>> + Send>> {
         let ca = self.clone();
         Box::pin(async move {
-            {
+            let path = request.uri().path().to_owned();
+            let ignored = {
                 let mut inner = ca.0.lock().unwrap();
                 inner.requests += 1;
                 if inner.unreachable > 0 {
                     inner.unreachable -= 1;
                     return Err(instant_acme::Error::Str("the network is down"));
                 }
+                inner.ignored
+            };
+            if ignored.is_some() && path.split('/').nth(1) == ignored {
+                pending::<()>().await;
             }
-            let path = request.uri().path().to_owned();
             let body = request.into_body().collect().await.unwrap().to_bytes();
             let jws: Value = serde_json::from_slice(&body).unwrap_or_default();
             let part = |name: &str| -> Value {

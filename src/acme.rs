@@ -3,9 +3,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use instant_acme::{
-    Account, AccountBuilder, AccountCredentials, AuthorizationStatus, ChallengeType, Identifier,
-    NewAccount, NewOrder, Order, OrderStatus, Problem,
+    Account, AccountBuilder, AccountCredentials, AuthorizationHandle, AuthorizationStatus,
+    Authorizations, ChallengeType, Identifier, NewAccount, NewOrder, Order, OrderStatus, Problem,
 };
+use tokio::time;
 
 use crate::certs::canonical;
 use crate::config::AcmeConfig;
@@ -18,6 +19,10 @@ use crate::permissions::KEY_MODE;
 /// HTTPS.
 pub type Builder<'a> =
     &'a (dyn Fn() -> std::result::Result<AccountBuilder, instant_acme::Error> + Sync);
+
+/// How long the CA has for its answer to a request, together with those that
+/// instant-acme makes for it, such as the one for a nonce.
+const ANSWER_LIMIT: Duration = Duration::from_secs(60);
 
 pub struct AcmeClient {
     account: Account,
@@ -93,6 +98,31 @@ fn type_name(challenge_type: &ChallengeType) -> &str {
     }
 }
 
+/// The error of a request that got no answer. `what` says which one, as in
+/// "the request for a new order".
+fn unanswered(what: &str) -> instant_acme::Error {
+    let message = format!("the CA didn't answer the request {what} within {ANSWER_LIMIT:?}");
+    instant_acme::Error::Other(message.into())
+}
+
+/// Waits [`ANSWER_LIMIT`] at most for the answer to a request, which `what`
+/// names as [`unanswered`] does.
+async fn answered<T>(
+    what: &str,
+    answer: impl Future<Output = std::result::Result<T, instant_acme::Error>>,
+) -> std::result::Result<T, instant_acme::Error> {
+    let answer = time::timeout(ANSWER_LIMIT, answer).await;
+    answer.unwrap_or_else(|_| Err(unanswered(what)))
+}
+
+/// The next authorization of an order, for which the CA has [`ANSWER_LIMIT`].
+async fn next_authorization<'a>(
+    auths: &'a mut Authorizations<'_>,
+) -> Option<std::result::Result<AuthorizationHandle<'a>, instant_acme::Error>> {
+    let next = time::timeout(ANSWER_LIMIT, auths.next()).await;
+    next.unwrap_or_else(|_| Some(Err(unanswered("for an authorization"))))
+}
+
 /// What a CA says in a problem that isn't the answer to a request: its words,
 /// then the type, then the subproblems. What is empty counts as absent.
 fn reason(problem: &Problem) -> String {
@@ -128,7 +158,7 @@ async fn invalid_order(order: &mut Order) -> Error {
     let mut own = order.state().error.as_ref().map(reason);
     let mut refused = Vec::new();
     let mut auths = order.authorizations();
-    while let Some(auth) = auths.next().await {
+    while let Some(auth) = next_authorization(&mut auths).await {
         let auth = match auth {
             Ok(auth) => auth,
             Err(e) => {
@@ -193,8 +223,7 @@ impl AcmeClient {
     pub async fn load(config: &AcmeConfig, builder: Builder<'_>) -> Result<Self> {
         let creds = load_credentials(config).await?;
         let path = account_path(config);
-        let account = builder()?
-            .from_credentials(creds)
+        let account = answered("for its directory", builder()?.from_credentials(creds))
             .await
             .map_err(|e| credentials::load_error(WHAT, path, Error::Acme(e)))?;
         tracing::info!(id = %account.id(), "loaded existing ACME account");
@@ -212,21 +241,14 @@ impl AcmeClient {
         existing: Existing,
     ) -> Result<Self> {
         tracing::info!(directory = %config.directory_url, "creating new ACME account");
-        let (account, creds) = builder()?
-            .create(
-                &NewAccount {
-                    contact: &config
-                        .contact
-                        .iter()
-                        .map(|s| s.as_str())
-                        .collect::<Vec<_>>(),
-                    terms_of_service_agreed: true,
-                    only_return_existing: false,
-                },
-                config.directory_url.clone(),
-                None,
-            )
-            .await?;
+        let contact: Vec<&str> = config.contact.iter().map(|s| s.as_str()).collect();
+        let new_account = NewAccount {
+            contact: &contact,
+            terms_of_service_agreed: true,
+            only_return_existing: false,
+        };
+        let creation = builder()?.create(&new_account, config.directory_url.clone(), None);
+        let (account, creds) = answered("for a new account", creation).await?;
 
         tracing::info!(id = %account.id(), "created new ACME account");
 
@@ -275,7 +297,7 @@ impl AcmeClient {
             new_order = new_order.profile(profile);
         }
 
-        let order = self.account.new_order(&new_order).await?;
+        let order = answered("for a new order", self.account.new_order(&new_order)).await?;
 
         Ok(order)
     }
@@ -298,7 +320,7 @@ impl AcmeClient {
         }
 
         let mut auths = order.authorizations();
-        while let Some(auth_result) = auths.next().await {
+        while let Some(auth_result) = next_authorization(&mut auths).await {
             let mut auth = auth_result?;
             let identifier = auth.identifier().to_string();
             let index = domain_index(&identifier, desired_types)?;
@@ -347,7 +369,7 @@ impl AcmeClient {
         desired_types: &[(&str, ChallengeType)],
     ) -> Result<()> {
         let mut auths = order.authorizations();
-        while let Some(auth_result) = auths.next().await {
+        while let Some(auth_result) = next_authorization(&mut auths).await {
             let mut auth = auth_result?;
             if auth.status != AuthorizationStatus::Pending {
                 continue;
@@ -356,7 +378,9 @@ impl AcmeClient {
             let desired = desired_types[index].1.clone();
 
             if let Some(mut ch) = auth.challenge(desired) {
-                ch.set_ready().await?;
+                let name = type_name(&ch.r#type);
+                let what = format!("to check the {name} challenge for {}", ch.identifier());
+                answered(&what, ch.set_ready()).await?;
             }
         }
         Ok(())
@@ -365,7 +389,7 @@ impl AcmeClient {
     pub async fn finalize_order(order: &mut Order, csr_der: &[u8]) -> Result<()> {
         let mut retries = 20;
         loop {
-            let state = order.refresh().await?;
+            let state = answered("for the state of the order", order.refresh()).await?;
             match state.status {
                 OrderStatus::Ready => break,
                 OrderStatus::Pending => {
@@ -382,21 +406,23 @@ impl AcmeClient {
             }
         }
 
-        order.finalize_csr(csr_der).await?;
+        answered("to finalize the order", order.finalize_csr(csr_der)).await?;
         Ok(())
     }
 
     pub async fn download_certificate(order: &mut Order) -> Result<String> {
         let mut retries = 20;
         loop {
-            let state = order.refresh().await?;
+            let state = answered("for the state of the order", order.refresh()).await?;
             match state.status {
                 OrderStatus::Valid => {
-                    let cert = order.certificate().await?.ok_or_else(|| {
-                        Error::Acme(instant_acme::Error::Other(
-                            "order valid but no certificate available".into(),
-                        ))
-                    })?;
+                    let cert = answered("for the certificate", order.certificate())
+                        .await?
+                        .ok_or_else(|| {
+                            Error::Acme(instant_acme::Error::Other(
+                                "order valid but no certificate available".into(),
+                            ))
+                        })?;
                     return Ok(cert);
                 }
                 OrderStatus::Processing => {
@@ -423,7 +449,7 @@ impl AcmeClient {
     }
 
     pub async fn deactivate(self) -> Result<()> {
-        self.account.deactivate().await?;
+        answered("to deactivate the account", self.account.deactivate()).await?;
         Ok(())
     }
 }
@@ -481,6 +507,84 @@ mod tests {
             error.to_string(),
             "ACME error: the CA asks to validate *.example.com, \
              which isn't among the domains"
+        );
+    }
+
+    /// Has a new certificate for `mail.example.com` issued at `ca`, by the
+    /// account of `config`.
+    async fn issue(ca: &TestCa, config: &AcmeConfig) -> Result<String> {
+        let client = AcmeClient::new(config, &|| ca.builder()).await?;
+        let types = [("mail.example.com", ChallengeType::Http01)];
+        let names = types.each_ref().map(|(name, _)| (*name).to_owned());
+        let key = rcgen::KeyPair::generate().unwrap();
+        let params = rcgen::CertificateParams::new(names.to_vec()).unwrap();
+        let csr = params.serialize_request(&key).unwrap();
+
+        let mut order = client.create_order(&names, None).await?;
+        AcmeClient::collect_challenges(&mut order, &types).await?;
+        AcmeClient::set_challenges_ready(&mut order, &types).await?;
+        AcmeClient::finalize_order(&mut order, csr.der()).await?;
+        AcmeClient::download_certificate(&mut order).await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn gives_up_on_a_ca_that_never_answers() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("account.key");
+        let config = config(&format!("account_key_path = {path:?}"));
+        let ca = TestCa::default();
+        // The limit of the test itself, which the clock reaches at once when
+        // nothing else is left to wait for.
+        let limit = Duration::from_secs(24 * 60 * 60);
+
+        let steps = [
+            ("new-account", "for a new account"),
+            ("new-order", "for a new order"),
+            ("authorization", "for an authorization"),
+            (
+                "challenge",
+                "to check the http-01 challenge for mail.example.com",
+            ),
+            ("order", "for the state of the order"),
+            ("finalize", "to finalize the order"),
+            ("certificate", "for the certificate"),
+        ];
+        for (resource, what) in steps {
+            ca.ignore(Some(resource));
+            let start = time::Instant::now();
+            let error = time::timeout(limit, issue(&ca, &config))
+                .await
+                .unwrap_or_else(|_| panic!("the request {what} waits without end"))
+                .expect_err("a certificate without an answer");
+            assert_eq!(
+                error.to_string(),
+                format!("ACME error: the CA didn't answer the request {what} within 60s")
+            );
+            assert_eq!(start.elapsed().as_secs(), 60, "{what}");
+        }
+        ca.ignore(None);
+        issue(&ca, &config).await.unwrap();
+
+        let client = AcmeClient::load(&config, &|| ca.builder()).await.unwrap();
+        ca.ignore(Some("account"));
+        let error = time::timeout(limit, client.deactivate()).await;
+        assert_eq!(
+            error
+                .expect("it waits without end")
+                .unwrap_err()
+                .to_string(),
+            "ACME error: the CA didn't answer the request to deactivate the account within 60s"
+        );
+        ca.ignore(Some("dir"));
+        let loaded = time::timeout(limit, AcmeClient::load(&config, &|| ca.builder())).await;
+        let error = loaded.expect("it waits without end").err();
+        assert_eq!(
+            error.expect("the CA said nothing").to_string(),
+            format!(
+                "failed to load the ACME account from {}: \
+                 ACME error: the CA didn't answer the request for its directory within 60s",
+                path.display()
+            )
         );
     }
 
